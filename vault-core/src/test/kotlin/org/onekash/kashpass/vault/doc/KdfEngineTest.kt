@@ -237,6 +237,58 @@ class KdfEngineTest {
         }
     }
 
+    @Test
+    fun `percentOf computes in Long, so the largest allowed settings report whole percents`() {
+        val maxInt = Int.MAX_VALUE.toLong()
+        assertEquals(100, KdfEngine.percentOf(maxInt, maxInt))
+        assertEquals(50, KdfEngine.percentOf(30_000_000L, 60_000_000L))
+        assertEquals(99, KdfEngine.percentOf(maxInt * 4 - 1, maxInt * 4))
+        assertEquals(50, KdfEngine.percentOf(maxInt, 2 * maxInt))
+        assertEquals(0, KdfEngine.percentOf(0L, maxInt * 4))
+    }
+
+    @Test
+    fun `Argon2 reports a rising percent on the calling thread before each slice, then 100`() {
+        val reports = Collections.synchronizedList(ArrayList<Pair<Int, Thread>>())
+        KdfEngine(processors = { 4 }).derive(argon2(variant = Argon2Type.ARGON2ID, lanes = 4U, iterations = 2UL), key, { false }) {
+            reports += it to Thread.currentThread()
+        }
+        assertEquals(listOf(0, 12, 25, 37, 50, 62, 75, 87, 100), reports.map { it.first })
+        assertTrue(reports.all { it.second === Thread.currentThread() })
+    }
+
+    @ParameterizedTest(name = "{0} processors")
+    @CsvSource("1, '0,16,33,50,66,83,100'", "2, '0,33,66,100'")
+    fun `AES-KDF reports a rising percent on the calling thread, then 100`(processors: Int, expected: String) {
+        val reports = Collections.synchronizedList(ArrayList<Pair<Int, Thread>>())
+        val rounds = 3UL * KdfEngine.CANCEL_CHECK_ROUNDS.toULong()
+        KdfEngine(processors = { processors }).derive(aes(rounds), key, { false }) { reports += it to Thread.currentThread() }
+        assertEquals(expected.split(",").map { it.toInt() }, reports.map { it.first })
+        assertTrue(reports.all { it.second === Thread.currentThread() })
+    }
+
+    @ParameterizedTest(name = "{0} processors")
+    @CsvSource("1", "4")
+    fun `a progress callback leaves the derived key unchanged`(processors: Int) {
+        val engine = KdfEngine(processors = { processors })
+        for (parameters in listOf(argon2(variant = Argon2Type.ARGON2D), argon2(variant = Argon2Type.ARGON2ID), rfcVector(Argon2Type.ARGON2ID, 0x13U), aes(10_000UL))) {
+            val reports = ArrayList<Int>()
+            val reported = engine.derive(parameters, key, { false }) { reports += it }
+            assertContentEquals(engine.derive(parameters, key), reported)
+            assertEquals(100, reports.last())
+        }
+    }
+
+    @Test
+    fun `a cancelled derivation reports nothing after the cancel`() {
+        val reports = Collections.synchronizedList(ArrayList<Int>())
+        val checks = AtomicInteger()
+        assertThrows<java.util.concurrent.CancellationException> {
+            KdfEngine(processors = { 4 }).derive(argon2(lanes = 4U, iterations = 2UL), key, { checks.incrementAndGet() > 3 }) { reports += it }
+        }
+        assertEquals(listOf(0, 12, 25), reports)
+    }
+
     // Cipher falls back to the next provider when one refuses init, so the test removes every
     // provider of AES instead; the test JVM runs one test at a time, and a finally block puts each
     // provider back at its position.

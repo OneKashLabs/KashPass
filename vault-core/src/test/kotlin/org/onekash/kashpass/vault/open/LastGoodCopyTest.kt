@@ -2,6 +2,7 @@ package org.onekash.kashpass.vault.open
 
 import org.onekash.kashpass.vault.doc.open
 import java.time.Duration
+import java.util.Collections
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -12,11 +13,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Test
 import org.onekash.kashpass.vault.backup.BackupInfo
 import org.onekash.kashpass.vault.backup.BackupKind
 import org.onekash.kashpass.vault.backup.BackupResult
 import org.onekash.kashpass.vault.backup.Sha256
+import org.onekash.kashpass.vault.doc.KdfEngine
 import org.onekash.kashpass.vault.doc.ReadOnlyReason
 import org.onekash.kashpass.vault.doc.Saveability
 import org.onekash.kashpass.vault.doc.VaultXmlCodec
@@ -144,6 +147,18 @@ class LastGoodCopyTest {
         val key = java.security.MessageDigest.getInstance("SHA-256").digest(TestVaults.PASSWORD.toByteArray())
         assertIs<OpenResult.Unlocked>(rig.opener.openWithKey(rig.loc, key))
         assertNull(rig.markers.get(rig.loc))
+    }
+
+    @Test
+    fun `a password backup open reports one rising run to the caller's UnlockProgress`() = runBlocking<Unit> {
+        val backup = keep(TestVaults.bytes(aesRounds = 3UL * KdfEngine.CANCEL_CHECK_ROUNDS.toULong()))
+        val values = Collections.synchronizedList(ArrayList<Int>())
+        val result = withContext(UnlockProgress { values += it }) { rig.opener.openBackup(rig.loc, backup, pw(), LastCopyReason.CORRUPTED) }
+        assertIs<OpenResult.Unlocked>(result).session.release()
+        assertEquals(values.distinct().sorted(), values.toList(), "strictly rising: $values")
+        assertEquals(0, values.first())
+        assertEquals(100, values.last())
+        assertTrue(values.size > 2, "values between 0 and 100: $values")
     }
 
     @Test

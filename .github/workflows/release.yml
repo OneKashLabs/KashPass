@@ -35,6 +35,11 @@ jobs:
       - name: Install Android platform 37 and build-tools 34
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;34.0.0" > /dev/null
 
+      # A failing test stops the job before any APK is built or published. The KeePass 2 tests need
+      # Docker and run in the private release gate instead.
+      - name: Run the unit tests and lint
+        run: ./gradlew :vault-core:test testDebugUnitTest lintDebug --no-daemon
+
       - name: Build the unsigned release APK
         run: ./gradlew assembleRelease --no-daemon
 

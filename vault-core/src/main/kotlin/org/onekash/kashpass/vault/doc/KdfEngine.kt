@@ -123,6 +123,11 @@ internal fun KdbxKdfParameters.toSettings(): KdfSettings = when (this) {
  * thread, and in each AES-KDF half every [CANCEL_CHECK_ROUNDS] rounds; once it returns true the
  * derivation stops after the slice or chunk in progress, zero-fills its memory and throws
  * CancellationException. [KdfEngineTest] pins both.
+ *
+ * A derivation given a progress callback calls it at the same points, after the cancellation
+ * check, and only on the calling thread: before each Argon2 slice, and in AES-KDF from the half
+ * the calling thread runs (from both halves when one processor runs them one after the other);
+ * then 100 once the key is derived. [KdfEngineTest] pins the reported values.
  */
 internal class KdfEngine(
     private val processors: () -> Int = { Runtime.getRuntime().availableProcessors() },
@@ -144,13 +149,23 @@ internal class KdfEngine(
      * stated memory, and a block count past one array throws [KdfTooLargeException], both before
      * any allocation.
      */
-    fun derive(parameters: KdbxKdfParameters, compositeKey: ByteArray, cancelled: () -> Boolean): ByteArray {
+    fun derive(parameters: KdbxKdfParameters, compositeKey: ByteArray, cancelled: () -> Boolean): ByteArray =
+        derive(parameters, compositeKey, cancelled, NO_PROGRESS)
+
+    /**
+     * Derives like the three-argument [derive] and reports the work done to [progress] as a whole
+     * percent: only on the calling thread, only when the value rises, and 100 once the key is
+     * derived. Nothing is reported after [cancelled] returned true on the calling thread.
+     * [progress] must not throw.
+     */
+    fun derive(parameters: KdbxKdfParameters, compositeKey: ByteArray, cancelled: () -> Boolean, progress: (Int) -> Unit): ByteArray {
+        val reporter = Reporter(progress)
         val settings = parameters.toSettings()
         KdfPolicy.checkBounds(settings)?.let { throw KdfOutOfBoundsException(it) }
         return when (parameters) {
             is KdbxKdfParameters.Aes -> {
                 val seed = if (parameters.seed.size == 32) parameters.seed else Digests.provider { MessageDigest.getInstance("SHA-256").digest(parameters.seed) }
-                aesKdf(compositeKey, seed, parameters.rounds.toInt(), cancelled)
+                aesKdf(compositeKey, seed, parameters.rounds.toInt(), cancelled, reporter)
             }
             is KdbxKdfParameters.Argon2 -> {
                 if (parameters.salt.size !in MIN_SALT_BYTES..KdbxHeaderReader.MAX_SALT) throw KdfSaltException()
@@ -164,6 +179,7 @@ internal class KdfEngine(
                     memoryKib = (parameters.memoryBytes / 1024UL).toInt(),
                     blockCount = blocks.toInt(),
                     cancelled = cancelled,
+                    reporter = reporter,
                 ).derive(
                     password = compositeKey,
                     salt = parameters.salt,
@@ -174,15 +190,21 @@ internal class KdfEngine(
         }
     }
 
-    private fun aesKdf(key: ByteArray, seed: ByteArray, rounds: Int, cancelled: () -> Boolean): ByteArray {
+    private fun aesKdf(key: ByteArray, seed: ByteArray, rounds: Int, cancelled: () -> Boolean, reporter: Reporter): ByteArray {
         // One array per half: Conscrypt, the Android default provider, copies the whole Java
         // array in and back out around each native call, so two threads updating halves of one
         // array overwrite each other's results (the app's Robolectric tests run on Conscrypt).
         val halves = Array(2) { key.copyOfRange(it * 16, it * 16 + 16) }
         val data = ByteArray(32)
         try {
+            val caller = Thread.currentThread()
             Workers(minOf(2, processors().coerceAtLeast(1))).use { workers ->
+                // Only the halves the calling thread runs report, in the order it runs them.
+                val callerHalves = workers.tasksOnCaller(2)
+                val total = callerHalves.toLong() * rounds
                 workers.runEach(2) { half ->
+                    val reports = Thread.currentThread() === caller
+                    val before = if (callerHalves == 2) half.toLong() * rounds else 0L
                     beforeWork(half)
                     val block = halves[half]
                     // The seed is 32 bytes here (hashed first otherwise), so any refusal is the
@@ -191,6 +213,7 @@ internal class KdfEngine(
                     var left = rounds
                     while (left > 0) {
                         if (cancelled()) throw CancellationException(CANCELLED)
+                        if (reports) reporter.report(percentOf(before + rounds - left, total))
                         val chunk = minOf(left, CANCEL_CHECK_ROUNDS)
                         repeat(chunk) { cipher.update(block, 0, 16, block, 0) }
                         left -= chunk
@@ -199,7 +222,7 @@ internal class KdfEngine(
             }
             halves[0].copyInto(data, 0)
             halves[1].copyInto(data, 16)
-            return MessageDigest.getInstance("SHA-256").digest(data)
+            return MessageDigest.getInstance("SHA-256").digest(data).also { reporter.report(100) }
         } finally {
             halves.forEach { it.fill(0) }
             data.fill(0)
@@ -214,6 +237,7 @@ internal class KdfEngine(
         private val memoryKib: Int,
         private val blockCount: Int,
         private val cancelled: () -> Boolean,
+        private val reporter: Reporter,
     ) {
         private val segmentLength = blockCount / (lanes * SYNC_POINTS)
         private val laneLength = segmentLength * SYNC_POINTS
@@ -235,10 +259,13 @@ internal class KdfEngine(
                         for (i in 0 until QWORDS) memory[base + i] = Bytes.readLe64(block, i * 8)
                     }
                 }
+                val slices = iterations.toLong() * SYNC_POINTS
+                var slicesDone = 0L
                 Workers(workers).use { pool ->
                     for (pass in 0 until iterations) {
                         for (slice in 0 until SYNC_POINTS) {
                             if (cancelled()) throw CancellationException(CANCELLED)
+                            reporter.report(percentOf(slicesDone++, slices))
                             pool.runEach(workers) { worker ->
                                 for (lane in worker until lanes step workers) {
                                     beforeWork(lane)
@@ -256,6 +283,7 @@ internal class KdfEngine(
                 for (i in 0 until QWORDS) Bytes.writeLe64(block, i * 8, memory[last + i])
                 val tag = ByteArray(TAG_BYTES)
                 variableHash(block, tag, TAG_BYTES)
+                reporter.report(100)
                 return tag
             } finally {
                 memory.fill(0)
@@ -376,6 +404,9 @@ internal class KdfEngine(
             }
         }
 
+        /** Returns how many of [runEach]'s [count] tasks run on the calling thread. */
+        fun tasksOnCaller(count: Int): Int = if (pool == null) count else minOf(1, count)
+
         /**
          * Runs [task] for 0 until [count]: 0 on the calling thread, the rest on the pool, or all
          * on the calling thread without one. Returns once every task ended; rethrows the first
@@ -428,6 +459,17 @@ internal class KdfEngine(
         }
     }
 
+    // Passes a percent on only when it rises; used from one thread per derivation.
+    private class Reporter(private val progress: (Int) -> Unit) {
+        private var last = -1
+
+        fun report(percent: Int) {
+            if (percent <= last) return
+            last = percent
+            progress(percent)
+        }
+    }
+
     companion object {
         /** Name prefix of the worker threads. */
         const val THREAD_NAME = "KashPass KDF"
@@ -437,6 +479,10 @@ internal class KdfEngine(
 
         private const val CANCELLED = "Key derivation cancelled"
         private val NEVER: () -> Boolean = { false }
+        private val NO_PROGRESS: (Int) -> Unit = {}
+
+        /** Returns floor(100 x [done] / [total]), computed in Long; 100 when [total] is 0. */
+        fun percentOf(done: Long, total: Long): Int = if (total <= 0L) 100 else (100L * done / total).toInt()
 
         private const val VERSION_13 = 0x13U
         private const val ARGON2D = 0

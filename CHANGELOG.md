@@ -1,3 +1,8 @@
+## [1.1.0]
+
+- Added: the unlock screen shows the unlock progress as a percent
+- Changed: the privacy policy says when the clipboard clear can run late
+
 ## [1.0.0]
 
 First release.

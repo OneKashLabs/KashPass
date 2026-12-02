@@ -76,9 +76,16 @@ internal object VaultXmlCodec {
      * The limits of one decode: [limits] for the decrypted content, [readLimitBytes] for the file
      * and [maxHeapBytes] for the Argon2 memory guard. [cancelled] returns true once the decode's
      * caller is cancelled; [decode]'s default key derivation then stops and throws
-     * CancellationException ([KdfEngine]).
+     * CancellationException ([KdfEngine]). [progress] receives that derivation's whole percent, as
+     * [KdfEngine.derive] reports it.
      */
-    class Budget(val limits: Limits, val readLimitBytes: Int, val maxHeapBytes: Long, val cancelled: () -> Boolean = { false })
+    class Budget(
+        val limits: Limits,
+        val readLimitBytes: Int,
+        val maxHeapBytes: Long,
+        val cancelled: () -> Boolean = { false },
+        val progress: (Int) -> Unit = {},
+    )
 
     /**
      * Reads the outer header of [bytes] once ([KdbxHeaderReader]); the returned [CheckedHeader] is
@@ -104,7 +111,7 @@ internal object VaultXmlCodec {
         header: CheckedHeader,
         credentials: VaultKey,
         budget: Budget,
-        derive: (KdbxKdfParameters, ByteArray) -> ByteArray = { parameters, key -> kdf.derive(parameters, key, budget.cancelled) },
+        derive: (KdbxKdfParameters, ByteArray) -> ByteArray = { parameters, key -> kdf.derive(parameters, key, budget.cancelled, budget.progress) },
         buffers: Buffers = Buffers.Default,
     ): Decoded {
         val result = container(bytes, header, credentials, budget, derive, buffers)

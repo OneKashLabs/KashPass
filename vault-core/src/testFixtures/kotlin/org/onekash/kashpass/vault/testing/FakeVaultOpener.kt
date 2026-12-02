@@ -3,6 +3,8 @@ package org.onekash.kashpass.vault.testing
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import org.onekash.kashpass.vault.backup.BackupInfo
 import org.onekash.kashpass.vault.backup.BackupKind
 import org.onekash.kashpass.vault.backup.BackupResult
@@ -13,6 +15,7 @@ import org.onekash.kashpass.vault.header.KdfSettings
 import org.onekash.kashpass.vault.open.LastCopyReason
 import org.onekash.kashpass.vault.open.OpenResult
 import org.onekash.kashpass.vault.open.RefreshResult
+import org.onekash.kashpass.vault.open.UnlockProgress
 import org.onekash.kashpass.vault.open.VaultOpener
 import org.onekash.kashpass.vault.open.VaultOpening
 import org.onekash.kashpass.vault.open.VaultSession
@@ -31,6 +34,10 @@ import org.onekash.kashpass.vault.open.VaultSession
  * results; [reopen] and the session [openBackup] reopen the test vault with the session's
  * credentials, keeping its origin; the password [openBackup] opens the test vault read-only by
  * default. Each call's [FileAccess] is passed to the real opener and recorded in [accesses].
+ * Each unlock reports [unlockPercents] to its caller's [UnlockProgress] before the [holdUnlock]
+ * wait and keeps that element in [lastUnlockProgress]. When the real opener runs (no [openResult],
+ * [keyResult] or [backupResult] set), it reports the values of its own run above the last scripted
+ * one, so the caller sees one rising run.
  */
 class FakeVaultOpener(private val dispatcher: CoroutineDispatcher = Dispatchers.Default) : VaultOpening {
 
@@ -90,7 +97,32 @@ class FakeVaultOpener(private val dispatcher: CoroutineDispatcher = Dispatchers.
     var cancelledUnlocks = 0
         private set
 
-    private suspend fun awaitUnlockGate() = awaitOrCount(unlockGate) { cancelledUnlocks++ }
+    /** The rising percents each open, openWithKey and password openBackup call reports first. */
+    var unlockPercents: List<Int> = emptyList()
+        set(value) {
+            require(value.zipWithNext().all { (a, b) -> a < b }) { "unlockPercents must rise" }
+            field = value
+        }
+
+    /** The [UnlockProgress] of the last unlock call, or null; a test calls it to report late. */
+    var lastUnlockProgress: UnlockProgress? = null
+        private set
+
+    private suspend fun awaitUnlockGate() {
+        val progress = currentCoroutineContext()[UnlockProgress]
+        lastUnlockProgress = progress
+        progress?.let { element -> unlockPercents.forEach(element.report) }
+        awaitOrCount(unlockGate) { cancelledUnlocks++ }
+    }
+
+    // Runs the real opener with the caller's progress, passing on only values above the scripted
+    // ones.
+    private suspend fun <T> realUnlock(block: suspend () -> T): T {
+        val progress = currentCoroutineContext()[UnlockProgress]
+        val last = unlockPercents.lastOrNull()
+        if (progress == null || last == null) return block()
+        return withContext(UnlockProgress { percent -> if (percent > last) progress.report(percent) }) { block() }
+    }
 
     // Waits for [held] when set; a cancel while waiting is counted and rethrown.
     private suspend fun awaitOrCount(held: CompletableDeferred<Unit>?, counted: () -> Unit) {
@@ -149,7 +181,7 @@ class FakeVaultOpener(private val dispatcher: CoroutineDispatcher = Dispatchers.
             awaitUnlockGate()
             openResult?.invoke(text) ?: run {
                 storage.put(LOCATION, vaultFor(text, keyFile))
-                real.open(LOCATION, text.toCharArray(), keyFile = keyFile?.copyOf(), access = access)
+                realUnlock { real.open(LOCATION, text.toCharArray(), keyFile = keyFile?.copyOf(), access = access) }
             }
         } finally {
             password.fill('\u0000')
@@ -178,7 +210,7 @@ class FakeVaultOpener(private val dispatcher: CoroutineDispatcher = Dispatchers.
             return result()
         }
         storage.put(LOCATION, if (keyFile == null) testVault else keyFileVault)
-        return real.openWithKey(LOCATION, key, keyFile = keyFile, access = access)
+        return realUnlock { real.openWithKey(LOCATION, key, keyFile = keyFile, access = access) }
     }
 
     override suspend fun dismissWeakWarning(location: String, kdf: KdfSettings) {
@@ -241,7 +273,7 @@ class FakeVaultOpener(private val dispatcher: CoroutineDispatcher = Dispatchers.
             keyFile?.fill(0)
             return it
         }
-        return real.openBackup(LOCATION, keep(vaultFor(text, keyFile)), text.toCharArray(), lastCopy, keyFile = keyFile, access = access)
+        return realUnlock { real.openBackup(LOCATION, keep(vaultFor(text, keyFile)), text.toCharArray(), lastCopy, keyFile = keyFile, access = access) }
     }
 
     override suspend fun openBackup(location: String, backup: BackupInfo, session: VaultSession): OpenResult {

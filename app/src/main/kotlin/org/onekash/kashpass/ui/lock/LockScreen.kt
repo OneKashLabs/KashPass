@@ -56,6 +56,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -483,7 +484,7 @@ private fun BiometricAction(state: LockUiState, label: String, onBiometric: () -
         modifier = ActionSize,
     ) {
         if (state.unlocking) {
-            UnlockingLabel()
+            UnlockingLabel(state.unlockPercent)
         } else {
             Icon(painterResource(R.drawable.ic_fingerprint), contentDescription = null, modifier = Modifier.size(19.dp))
             Spacer(Modifier.width(9.dp))
@@ -492,11 +493,24 @@ private fun BiometricAction(state: LockUiState, label: String, onBiometric: () -
     }
 }
 
+// With [percent] the ring fills and the label carries the number; the ring then has no semantics
+// of its own, so TalkBack reads the percent once (LockScreenTest).
 @Composable
-private fun UnlockingLabel() {
-    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.5.dp, color = MaterialTheme.colorScheme.onPrimaryContainer)
+private fun UnlockingLabel(percent: Int?) {
+    val color = MaterialTheme.colorScheme.onPrimaryContainer
+    if (percent == null) {
+        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.5.dp, color = color)
+    } else {
+        CircularProgressIndicator(
+            progress = { percent / 100f },
+            modifier = Modifier.size(18.dp).clearAndSetSemantics {},
+            strokeWidth = 2.5.dp,
+            color = color,
+        )
+    }
     Spacer(Modifier.width(9.dp))
-    Text(stringResource(R.string.lock_unlocking), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+    val label = if (percent == null) stringResource(R.string.lock_unlocking) else stringResource(R.string.lock_unlocking_percent, percent)
+    Text(label, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
 }
 
 // A minimum, not a fixed size: a longer label or a larger font grows the button instead of
@@ -526,7 +540,7 @@ private fun PrimaryAction(state: LockUiState, onChooseFile: () -> Unit, onUnlock
         }
         state.showPasswordField -> Button(onClick = onUnlock, enabled = !state.unlocking, colors = colors, shape = shape, modifier = modifier) {
             if (state.unlocking) {
-                UnlockingLabel()
+                UnlockingLabel(state.unlockPercent)
             } else {
                 Icon(painterResource(R.drawable.ic_lock_open), contentDescription = null, modifier = Modifier.size(19.dp))
                 Spacer(Modifier.width(9.dp))

@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -17,6 +18,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -1007,6 +1009,79 @@ class LockViewModelTest {
         vm.unlockWithBiometric(confirmed)
         advanceUntilIdle()
         assertNotNull("a new attempt runs as usual", sessions.current.value)
+    }
+
+    @Test
+    fun `a password unlock shows each reported percent and clears it when the attempt ends`() = runTest(dispatcher) {
+        files.vault = RememberedVault(LOC, "Passwords.kdbx")
+        val vm = vm()
+        advanceUntilIdle()
+        val seen = mutableListOf<Int?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect { seen += it.unlockPercent } }
+        opener.unlockPercents = listOf(10, 60, 100)
+        opener.openResult = { OpenResult.WrongPassword }
+        vm.unlock("wrong".toCharArray())
+        advanceUntilIdle()
+        assertEquals(listOf(10, 60, 100), seen.filterNotNull())
+        assertNull(vm.uiState.value.unlockPercent)
+        assertFalse(vm.uiState.value.unlocking)
+    }
+
+    @Test
+    fun `a lock during a password unlock clears the percent and ignores a later report`() = runTest(dispatcher) {
+        files.vault = RememberedVault(LOC, "Passwords.kdbx")
+        val vm = vm()
+        advanceUntilIdle()
+        opener.unlockPercents = listOf(40)
+        opener.holdUnlock()
+        vm.unlock(TestVaults.PASSWORD.toCharArray())
+        runCurrent()
+        assertEquals(40, vm.uiState.value.unlockPercent)
+        sessions.lock()
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.unlockPercent)
+        opener.lastUnlockProgress!!.report(70)
+        assertNull(vm.uiState.value.unlockPercent)
+    }
+
+    @Test
+    fun `cancelling a fingerprint unlock clears the percent and ignores a later report`() = runTest(dispatcher) {
+        fingerprintOn()
+        val vm = LockViewModel(files, opener, sessions, biometric)
+        advanceUntilIdle()
+        opener.unlockPercents = listOf(40)
+        opener.holdUnlock()
+        vm.unlockWithBiometric(confirmed)
+        runCurrent()
+        assertEquals(40, vm.uiState.value.unlockPercent)
+        vm.cancelUnlock()
+        assertNull(vm.uiState.value.unlockPercent)
+        // Still unlocking until the job's finally runs: only the attempt check drops this report.
+        opener.lastUnlockProgress!!.report(70)
+        assertNull(vm.uiState.value.unlockPercent)
+        advanceUntilIdle()
+        opener.lastUnlockProgress!!.report(80)
+        assertNull(vm.uiState.value.unlockPercent)
+    }
+
+    @Test
+    fun `a report from an earlier attempt does not reach a later one`() = runTest(dispatcher) {
+        files.vault = RememberedVault(LOC, "Passwords.kdbx")
+        val vm = vm()
+        advanceUntilIdle()
+        opener.unlockPercents = listOf(40)
+        opener.holdUnlock()
+        vm.unlock(TestVaults.PASSWORD.toCharArray())
+        runCurrent()
+        val first = opener.lastUnlockProgress!!
+        vm.cancelUnlock()
+        advanceUntilIdle()
+        opener.unlockPercents = listOf(5)
+        vm.unlock(TestVaults.PASSWORD.toCharArray())
+        runCurrent()
+        assertEquals(5, vm.uiState.value.unlockPercent)
+        first.report(90)
+        assertEquals(5, vm.uiState.value.unlockPercent)
     }
 
     @Test

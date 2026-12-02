@@ -101,7 +101,7 @@ tells you when it opens it.
   reference implementation.
 - The vault reader and writer are fuzzed with Jazzer and property-tested with random vaults and
   edit sequences.
-- The default suite runs 2,590 unit tests.
+- The default suite runs 2,648 unit tests.
 
 ## What it doesn't do
 

@@ -1,0 +1,2 @@
+• Unlock shows its progress as a percent
+• The privacy policy says when the clipboard clear can run late

@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -347,6 +348,14 @@ class LockScreenTest {
         rule.onNodeWithText("Unlocking…").assertIsNotEnabled()
         rule.onNodeWithText("Unlocking…").performClick()
         assertEquals(0, unlocks)
+    }
+
+    @Test
+    fun `while unlocking with a percent the button reads it once and the spinner is determinate`() {
+        show(LockUiState(vaultName = "Passwords.kdbx", showPasswordField = true, unlocking = true, unlockPercent = 42))
+        rule.onNodeWithText("Unlocking… 42%").assertIsNotEnabled()
+        val ranged = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
+        rule.onAllNodes(ranged, useUnmergedTree = true).assertCountEquals(0)
     }
 
     @Test

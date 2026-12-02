@@ -308,8 +308,16 @@ class VaultOpener internal constructor(
         // A lock can cancel the attempt; don't spend the key derivation on a discarded result.
         val context = currentCoroutineContext()
         context.ensureActive()
-        // A cancel during the key derivation stops it ([VaultXmlCodec.Budget.cancelled]).
-        val budget = VaultXmlCodec.Budget(VaultXmlCodec.Limits.forHeap(maxHeapBytes()), maxVaultBytes(maxHeapBytes()), maxHeapBytes()) { !context.isActive }
+        // A cancel during the key derivation stops it ([VaultXmlCodec.Budget.cancelled]); each
+        // attempt reports its own run to the caller's [UnlockProgress].
+        val progress = context[UnlockProgress]?.report ?: {}
+        val budget = VaultXmlCodec.Budget(
+            VaultXmlCodec.Limits.forHeap(maxHeapBytes()),
+            maxVaultBytes(maxHeapBytes()),
+            maxHeapBytes(),
+            cancelled = { !context.isActive },
+            progress = progress,
+        )
         val decoded = try {
             decode(checked.bytes, checked.header, credentials, budget)
         } catch (e: CancellationException) {

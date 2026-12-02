@@ -1,11 +1,15 @@
 package org.onekash.kashpass.vault.open
 
 import java.security.MessageDigest
+import java.util.Collections
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Test
 import org.onekash.kashpass.vault.backup.BackupInfo
 import org.onekash.kashpass.vault.backup.BackupKind
@@ -45,6 +49,24 @@ class TestFixturesContractTest {
         assertEquals(OpenResult.NotEnoughMemory(), fake.open("v", "x".toCharArray()))
         assertTrue(fake.passwordArrays.all { array -> array.all { it == '\u0000' } })
         assertEquals(3, fake.opens)
+    }
+
+    @Test
+    fun `FakeVaultOpener reports its scripted percents, then the real run's higher ones, rising to 100`() = runBlocking {
+        val fake = FakeVaultOpener().apply { unlockPercents = listOf(10, 60) }
+        val values = Collections.synchronizedList(ArrayList<Int>())
+        val element = UnlockProgress { values += it }
+        val result = withContext(element) { fake.open("content://any", TestVaults.PASSWORD.toCharArray(), keyFile = null) }
+        assertIs<OpenResult.Unlocked>(result).session.release()
+        assertEquals(listOf(10, 60), values.take(2))
+        assertEquals(100, values.last())
+        assertEquals(values.distinct().sorted(), values.toList(), "strictly rising: $values")
+        assertSame(element, fake.lastUnlockProgress)
+    }
+
+    @Test
+    fun `FakeVaultOpener refuses scripted percents that do not rise`() {
+        assertFailsWith<IllegalArgumentException> { FakeVaultOpener().unlockPercents = listOf(60, 10) }
     }
 
     @Test

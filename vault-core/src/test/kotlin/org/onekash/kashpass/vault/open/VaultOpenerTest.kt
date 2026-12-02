@@ -16,6 +16,7 @@ import org.onekash.kashpass.vault.doc.Decoded
 import org.onekash.kashpass.vault.doc.KdfEngine
 import org.onekash.kashpass.vault.doc.VaultXmlCodec
 import java.time.Instant
+import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
@@ -35,6 +36,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -383,6 +385,60 @@ class VaultOpenerTest {
         assertTrue(System.nanoTime() - started < java.util.concurrent.TimeUnit.SECONDS.toNanos(10))
         assertTrue(Thread.getAllStackTraces().keys.none { it.name.startsWith(KdfEngine.THREAD_NAME) })
         assertNull(state.kdfBaseline(LOC))
+    }
+
+    // Opens with the production opener inside an UnlockProgress element; returns the result and
+    // every value reported.
+    private fun withProgress(open: suspend (VaultOpening) -> OpenResult): Pair<OpenResult, List<Int>> = runBlocking {
+        val values = Collections.synchronizedList(ArrayList<Int>())
+        val result = withContext(UnlockProgress { values += it }) { open(VaultOpener.create(storage, state, io)) }
+        result to values.toList()
+    }
+
+    private val progressRounds = 3UL * KdfEngine.CANCEL_CHECK_ROUNDS.toULong()
+
+    private fun assertOneRun(values: List<Int>) {
+        assertEquals(values.sorted().distinct(), values, "strictly rising: $values")
+        assertEquals(0, values.first())
+        assertEquals(100, values.last())
+        assertTrue(values.size > 2, "values between 0 and 100: $values")
+    }
+
+    @Test
+    fun `an unlock inside UnlockProgress reports a rising percent ending at 100`() {
+        storage.put(LOC, TestVaults.bytes(aesRounds = progressRounds))
+        val (result, values) = withProgress { it.open(LOC, pw()) }
+        assertIs<OpenResult.Unlocked>(result)
+        assertOneRun(values)
+    }
+
+    @Test
+    fun `a key-file-only vault opened by the first attempt reports one run to 100`() {
+        storage.put(LOC, TestVaults.bytes(aesRounds = progressRounds, password = null, keyPart = TestVaults.KEY_FILE_PART))
+        val (result, values) = withProgress { it.open(LOC, CharArray(0), keyFile = TestVaults.KEY_FILE) }
+        assertIs<OpenResult.Unlocked>(result)
+        assertOneRun(values)
+    }
+
+    @Test
+    fun `a vault opened by the fallback attempt reports a second run from 0`() {
+        storage.put(LOC, TestVaults.bytes(aesRounds = progressRounds, password = "", keyPart = TestVaults.KEY_FILE_PART))
+        val (result, values) = withProgress { it.open(LOC, CharArray(0), keyFile = TestVaults.KEY_FILE) }
+        assertIs<OpenResult.Unlocked>(result)
+        val restart = values.indexOf(100) + 1
+        assertOneRun(values.subList(0, restart))
+        assertOneRun(values.subList(restart, values.size))
+    }
+
+    @Test
+    fun `an unlock with a session key reports through the same element`() {
+        storage.put(LOC, TestVaults.bytes(aesRounds = progressRounds))
+        val first = assertIs<OpenResult.Unlocked>(runBlocking { VaultOpener.create(storage, state, io).open(LOC, pw()) })
+        val key = assertNotNull(first.session.unlockKey())
+        first.session.release()
+        val (result, values) = withProgress { it.openWithKey(LOC, key) }
+        assertIs<OpenResult.Unlocked>(result)
+        assertOneRun(values)
     }
 
     @Test

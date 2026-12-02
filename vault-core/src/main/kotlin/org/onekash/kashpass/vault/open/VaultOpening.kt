@@ -13,6 +13,9 @@ import org.onekash.kashpass.vault.header.KdfSettings
  * remembered file; [FileAccess.SESSION_ONLY] opens it read-only, checks it against no stored
  * settings and stores nothing for it ([VaultOpener.storesFor]). [refresh], [reopen] and the
  * session [openBackup] take the access from the session.
+ *
+ * A call that derives a key reports its progress to an [UnlockProgress] in the caller's
+ * coroutine context.
  */
 interface VaultOpening {
 

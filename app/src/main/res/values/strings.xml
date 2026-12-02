@@ -12,6 +12,7 @@
     <string name="lock_hide_password">Hide password</string>
     <string name="lock_unlock">Unlock</string>
     <string name="lock_unlocking">Unlocking…</string>
+    <string name="lock_unlocking_percent">Unlocking… %1$d%%</string>
     <string name="lock_retry">Retry</string>
     <string name="lock_first_run_title">Open your KeePass vault</string>
     <string name="lock_footnote_first_run">No internet access.</string>

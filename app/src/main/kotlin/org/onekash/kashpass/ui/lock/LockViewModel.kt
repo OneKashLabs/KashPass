@@ -29,6 +29,7 @@ import org.onekash.kashpass.vault.doc.FileAccess
 import org.onekash.kashpass.vault.doc.UnlockOrigin
 import org.onekash.kashpass.vault.open.LastCopyReason
 import org.onekash.kashpass.vault.open.OpenResult
+import org.onekash.kashpass.vault.open.UnlockProgress
 import org.onekash.kashpass.vault.open.VaultOpening
 import org.onekash.kashpass.vault.policy.SlowKdf
 import org.onekash.kashpass.vault.storage.Confirmation
@@ -459,7 +460,7 @@ class LockViewModel(
      * model's scope, so a rotation doesn't cancel it; a lock cancels it ([cancelUnlock]), and an
      * attempt overtaken by a change of file, or by a lock before the cancel arrives, is discarded,
      * as for a password. An Open with that arrived meanwhile shows after an attempt that didn't
-     * open the vault, as for a password.
+     * open the vault, as for a password. The key derivation's percent shows as for a password.
      */
     fun unlockWithBiometric(confirm: suspend (CryptoHandle) -> Confirmation) {
         val unlock = biometric ?: return
@@ -473,11 +474,11 @@ class LockViewModel(
         state.update { it.copy(biometricFailed = false, unlocking = true) }
         // Undispatched, as viewModelScope's Main.immediate starts it from a tap, so a lock's cancel
         // always finds the attempt started and its cleanup runs.
-        unlockJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        unlockJob = viewModelScope.launch(progressOfNewAttempt(), start = CoroutineStart.UNDISPATCHED) {
             try {
                 finishBiometric(vault, locksBefore, unlock.unlock(vault.location, { readKeyFile(vault.location, keyFileShown) }, accessOf(vault), confirm))
             } finally {
-                state.update { it.copy(unlocking = false) }
+                state.update { it.unlockEnded() }
                 showPendingIncoming()
             }
         }
@@ -489,6 +490,20 @@ class LockViewModel(
     // The lock count when the running attempt started; only a later lock cancels it.
     private var attemptLocks = Long.MAX_VALUE
 
+    // Counts attempts; a percent applies only while its attempt is the latest and unlocking. Read
+    // on the key derivation's thread. LockViewModelTest pins that a lock or a newer attempt drops
+    // an older attempt's percent.
+    @Volatile
+    private var attempt = 0L
+
+    // Starts a new attempt and returns the element that shows its key-derivation percent.
+    private fun progressOfNewAttempt(): UnlockProgress {
+        val mine = ++attempt
+        return UnlockProgress { percent ->
+            state.update { if (attempt == mine && it.unlocking) it.copy(unlockPercent = percent) else it }
+        }
+    }
+
     /**
      * Cancels the running unlock (Back on the lock screen, or a lock): the key derivation stops, no
      * vault is opened, and the screen shows as before the attempt ([VaultOpening.open] says what a
@@ -496,13 +511,17 @@ class LockViewModel(
      */
     fun cancelUnlock() {
         if (!state.value.unlocking) return
+        attempt++
+        // A report that read the old attempt before the increment lands before this update or
+        // retries and sees the new attempt, so no percent outlives the cancel.
+        state.update { it.copy(unlockPercent = null) }
         unlockJob?.cancel()
     }
 
     // Applies a biometric attempt's [result]; one overtaken by a lock or a change of file is
     // discarded.
     private fun finishBiometric(vault: RememberedVault, locksBefore: Long, result: BiometricResult) {
-        state.update { it.copy(unlocking = false) }
+        state.update { it.unlockEnded() }
         when (result) {
             is BiometricResult.Opened -> {
                 val opened = result.opened
@@ -599,7 +618,8 @@ class LockViewModel(
      * runs; [cancelUnlock] stops it, and a lock (screen off) calls it. An attempt overtaken by a
      * change of file, or by a lock before the cancel arrives, is discarded. A key file that can't
      * be read stops the attempt with its message. An Open with that arrived during an attempt that
-     * didn't open the vault shows after it ([onIncoming]).
+     * didn't open the vault shows after it ([onIncoming]). While the key is derived,
+     * [LockUiState.unlockPercent] shows its percent.
      */
     fun unlock(password: CharArray) {
         val target = sessionTarget
@@ -622,7 +642,7 @@ class LockViewModel(
         state.update { it.copy(unlocking = true, message = null) }
         // Undispatched, as viewModelScope's Main.immediate starts it from a tap, so a lock's cancel
         // always finds the attempt started: its catch and the opener zero-fill the password.
-        unlockJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        unlockJob = viewModelScope.launch(progressOfNewAttempt(), start = CoroutineStart.UNDISPATCHED) {
             try {
                 val read = try {
                     readKeyFile(location, keyFileShown, sessionKey)
@@ -635,7 +655,7 @@ class LockViewModel(
                     is KeyFileRead.Bytes -> read.bytes
                     is KeyFileRead.Failed, KeyFileRead.KeePassVault -> {
                         password.fill('\u0000')
-                        state.update { it.copy(unlocking = false).withKeyFileProblem(read) }
+                        state.update { it.unlockEnded().withKeyFileProblem(read) }
                         return@launch
                     }
                 }
@@ -648,7 +668,7 @@ class LockViewModel(
                 val stale = sessions.lockCount != locksBefore || current != location || sessionTarget?.location != target?.location
                 if (result is OpenResult.Unlocked && stale) {
                     result.session.release()
-                    state.update { it.copy(unlocking = false) }
+                    state.update { it.unlockEnded() }
                     return@launch
                 }
                 if (result is OpenResult.Unlocked) {
@@ -661,13 +681,16 @@ class LockViewModel(
                         ),
                     )
                 }
-                state.update { it.copy(unlocking = false).withResult(result) }
+                state.update { it.unlockEnded().withResult(result) }
             } finally {
-                state.update { it.copy(unlocking = false) }
+                state.update { it.unlockEnded() }
                 showPendingIncoming()
             }
         }
     }
+
+    // Ends an attempt: the percent goes with it.
+    private fun LockUiState.unlockEnded(): LockUiState = copy(unlocking = false, unlockPercent = null)
 
     private fun LockUiState.withResult(result: OpenResult): LockUiState = when (result) {
         is OpenResult.Ready -> copy(showPasswordField = true, message = null, slow = result.slow, lostCutOffSave = result.lostCutOffSave)

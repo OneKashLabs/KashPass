@@ -18,6 +18,8 @@ data class LockUiState(
     val checking: Boolean = false,
     val showPasswordField: Boolean = false,
     val unlocking: Boolean = false,
+    /** The key derivation's whole percent while [unlocking], once it started; null otherwise. */
+    val unlockPercent: Int? = null,
     val message: LockMessage? = null,
     /**
      * The last good copy, shown when the file is corrupted, can't be read or its header needs

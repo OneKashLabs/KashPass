@@ -51,7 +51,8 @@ disk or to logs.
 ## Clipboard
 
 When you copy a value, KashPass marks it as sensitive, so Android hides it from clipboard previews,
-and clears it 30 seconds later.
+and clears it 30 seconds later. If you leave KashPass before then, Android can run the clear late,
+and the clear removes whatever is on the clipboard, including text you copied in another app.
 
 ## Permissions
 
