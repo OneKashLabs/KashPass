@@ -1,25 +1,31 @@
 Open and edit your KeePass vault on your phone. Changes save to the same file you open in KeePass 2.
 
+<b>No internet access</b>
+<ul>
+<li>Without the internet permission, Android blocks KashPass from opening network connections</li>
+<li>No accounts, analytics, ads or tracking</li>
+</ul>
+
+<b>Checked saves</b>
+<ul>
+<li>Stops if the file changed since you opened it</li>
+<li>Reads each save back and decrypts it</li>
+<li>Keeps encrypted backups on the phone</li>
+<li>Saves are tested to open in KeePass 2</li>
+</ul>
+
 <b>Features</b>
 <ul>
 <li>Opens KDBX 4.0 and 4.1 vaults</li>
 <li>Unlocks with a password, key file, fingerprint or face</li>
-<li>Searches entries and copies fields; the clipboard clears after 30 seconds</li>
+<li>Searches entries and copies fields</li>
+<li>Clears copied values after 30 seconds, later if Android has stopped KashPass</li>
 <li>Adds, edits and deletes entries, with history and recycle bin</li>
-<li>Locks when the screen turns off or 1 minute after you leave the app</li>
-</ul>
-
-<b>Saving</b>
-<ul>
-<li>Saves to the same file</li>
-<li>Checks for newer changes before saving</li>
-<li>Reads each save back to check it</li>
-<li>Keeps encrypted backups on the phone</li>
+<li>Locks when the screen turns off or one minute after you leave the app</li>
 </ul>
 
 <b>Security</b>
 <ul>
-<li>No internet permission, no accounts, no tracking</li>
 <li>Never writes decrypted data to storage or logs</li>
 <li>Blocks screenshots and other apps' overlays</li>
 <li>Refuses unsafe or weakened unlock settings</li>

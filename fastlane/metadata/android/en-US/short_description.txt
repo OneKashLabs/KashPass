@@ -1,1 +1,1 @@
-Companion for your KeePass vaults with secure access and no internet
+KeePass vaults on your phone with no internet access and checked saves

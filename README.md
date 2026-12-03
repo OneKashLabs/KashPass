@@ -4,7 +4,7 @@
 
 # KashPass™
 
-**Android companion for your KeePass vaults. Secure access, no internet.**
+**Your KeePass vault on your phone. No internet access, and every save is checked.**
 
 [<img src="https://img.shields.io/github/v/release/OneKashLabs/KashPass?logo=github&label=GitHub&style=for-the-badge" height="36">](https://github.com/OneKashLabs/KashPass/releases)
 [<img src="https://img.shields.io/badge/License-AGPL%203.0-blue.svg?style=for-the-badge" height="36">](LICENSE)
@@ -37,77 +37,94 @@ APK signing certificate (SHA-256):<br>
 
 </div>
 
-## Your vault, on your phone
+## Use with KeePass 2
 
-You keep your vault in a storage app, such as a cloud drive, and manage it in KeePass 2 on your
-computer. KashPass opens the same file on your phone: find a login, copy the password, edit an
-entry, and save back to the same file. KeePass 2 opens the saved file.
+You keep your vault in a storage app, such as Google Drive, and manage it in KeePass 2 on your
+computer. KashPass opens that file on your phone: find a login, copy a password, edit an entry,
+save.
 
-KashPass has no internet permission, no accounts and no ads, and collects nothing. It reads and
-writes only the file you pick. It is an independent app, not affiliated with KeePass.
+KashPass is an independent app, not affiliated with KeePass.
+
+## No internet access
+
+Without Android's internet permission, the app can't open a network connection. No accounts,
+analytics, ads or crash reporting. Your storage app syncs the file, and a link you open from an
+entry goes to your browser.
+
+Its two permissions, granted at install, are biometric unlock and hiding other apps' overlays.
+`aapt2 dump permissions` also lists `org.onekash.kashpass.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`,
+which AndroidX defines so that only KashPass can send to its own receivers.
+
+## Checked saves
+
+- Before writing, KashPass reads the file again. If the file changed since you opened it, nothing is
+  written, and you choose: save your edits as a copy (merge it in KeePass 2 with File,
+  Synchronize), reload, or keep editing.
+- After writing, it reads the saved file back and decrypts it, with the same checks as when you
+  unlock. If a check fails, KashPass reports a failed save and keeps your edits.
+- KashPass keeps an encrypted backup of the file on the phone at each open and save. If the file
+  can't be opened, the lock screen offers the newest good backup, read-only, and you can save it as
+  a new file.
+- KashPass shows a banner when an older version of the file opens, such as one restored from
+  version history.
+
+Android can't check a file and write it in one step, so a change from your computer that hasn't
+synced to the phone yet is overwritten. It stays in the storage app's version history, if it keeps
+one, and File, Synchronize in KeePass 2 merges it back. Let the storage app finish syncing before
+you edit on the other device.
+
+## Saves open in KeePass 2
+
+Edits follow KeePass 2's rules: the old version goes to the entry's history, and a deleted entry
+goes to the recycle bin when the vault has one. Everything you don't edit is kept, attachments and
+custom data included.
+
+Before each release that changes the vault code, KeePass 2's own library opens every file KashPass
+saves in the tests, after each kind of edit, and must read the same content, apart from two
+[known differences](docs/SECURITY_DESIGN.md#tests-against-keepass-2). Older KeePass 2 releases from
+2.48 open them too. Releases before 2.48 drop KDBX 4.1 data such as group tags, and releases before 2.47 refuse
+Argon2id and XML 2.0 key files. Before each release, KeePass 2 on a Windows PC opens KashPass's
+saves, adds an entry and saves them, and KashPass must open the results.
+
+## Its own KDBX and crypto code
+
+KashPass reads and writes KDBX with its own code and no third-party library; only AES, SHA-256,
+SHA-512, compression and random numbers come from Android.
+[How KashPass is built and tested](docs/SECURITY_DESIGN.md) explains why and lists each primitive with its test vectors.
 
 ## What it does
 
-- Opens KDBX 4.0 and 4.1 vaults with a password, a key file, or both. Encryption: AES-256 or
-  ChaCha20, with AES-KDF, Argon2d or Argon2id key derivation.
-- Opens the vault through Android's file picker, or from a file manager with Open with.
-- Lists entries A to Z with group filters. Search covers titles, user names, URLs, notes, tags and
-  custom fields. Passwords and protected fields are never searched.
-- Shows every field, with reveal and copy. A copied value is marked sensitive and cleared after 30
-  seconds.
-- Adds, edits and deletes entries the way KeePass 2 does: each change keeps the old version in the
-  entry's history, and deleted entries go to the recycle bin when the vault has one.
+- Opens KDBX 4.0 and 4.1 vaults with a password, a key file, or both: AES-256 or ChaCha20, with
+  AES-KDF, Argon2d or Argon2id.
+- Reads the file through Android's file picker, or from a file manager's Open with.
+- Lists entries A to Z, filters by group, and searches titles, user names, group names, URLs,
+  notes, tags and custom fields, never passwords or protected fields.
+- Reveals and copies any field. A copy is marked sensitive and cleared after 30 seconds; if Android
+  has stopped KashPass by then, as soon as it runs again. If KashPass is in the background then,
+  the clear removes whatever the clipboard holds, including text from another app.
+- Adds, edits and deletes entries.
 - Unlocks with a fingerprint or face once you turn it on (Class 3 biometrics only).
-- Locks when the screen turns off, one minute after you leave the app, or when you lock it.
+- Locks when the screen turns off, one minute after you leave, or on Lock.
 
-## Safe saving
+## Protections
 
-- Before each save, KashPass checks that the file hasn't changed since you opened it. After
-  writing, it reads the file back and decrypts it. If either check fails, it tells you and keeps
-  your edits.
-- Each open and save keeps an encrypted copy of the vault in app-private storage. If the file
-  can't be read, KashPass opens the newest copy read-only, and you can save it as a new file.
-
-### With KeePass 2 and a cloud drive
-
-Save on one device and let your storage app finish syncing before you edit on the other.
-
-If a newer version has already reached the phone, KashPass doesn't save and offers three choices:
-save your edits as a copy (then merge it in KeePass 2 with File, Synchronize), reload, or keep
-editing. A newer version that hasn't reached the phone yet can't be seen: the phone's save becomes
-the latest version, and the computer's version stays in the storage app's version history, if it
-keeps one, from where File, Synchronize merges it back.
-
-If an older copy of the vault comes back, for example restored from version history, KashPass
-tells you when it opens it.
-
-## Private and locked down
-
-- No internet permission. Two permissions in all: biometric, and hiding other apps' overlays. Both
-  are granted at install.
-- Key-derivation settings are checked before any key work. KashPass refuses unsafe values, and
-  refuses a file whose settings got weaker since you last opened it, a sign the file was replaced.
-- Decrypted entries, passwords and key files are never written to disk or to logs.
-- Screenshots, screen recording and other apps' overlays are blocked. Autofill is off in the app,
-  and the keyboard is asked not to learn what you type in password fields.
-- No analytics or tracking. See [PRIVACY.md](PRIVACY.md).
-
-## How it's tested
-
-- Before each release, KeePass 2's own library opens every vault KashPass saves in the tests,
-  after each kind of edit. KeePass 2 on Windows opens and saves the test vaults, and KashPass
-  opens what it saved.
-- Key derivation is checked against the RFC 9106 test vectors and 820 cases from the Argon2
-  reference implementation.
-- The vault reader and writer are fuzzed with Jazzer and property-tested with random vaults and
-  edit sequences.
-- The default suite runs 2,648 unit tests.
+- Refuses unsafe unlock (key-derivation) settings, and a file whose settings are weaker than when it
+  last opened, a sign someone replaced it.
+- Never writes decrypted entries, passwords or key files to disk or logs.
+- Blocks screenshots, screen recording and other apps' overlays. Autofill is off, and the keyboard
+  is asked not to learn password fields.
 
 ## What it doesn't do
 
-No autofill, sync servers, creating vaults, KDBX 3, opening attachments or TOTP codes. Attachments
-and everything else you don't edit are kept when you save. Create and manage your vault in
-[KeePass 2](https://keepass.info/); every file KashPass saves opens there.
+No autofill, sync servers, vault creation, KDBX 3, opening attachments or TOTP codes, to keep the
+code that handles your vault small. Create vaults in [KeePass 2](https://keepass.info/).
+
+## Security
+
+- [How KashPass is built and tested](docs/SECURITY_DESIGN.md)
+- [Threat model](docs/THREAT_MODEL.md), with a mapping to OWASP MASVS
+- [Reporting a vulnerability](SECURITY.md)
+- [Privacy policy](PRIVACY.md)
 
 ## Requirements
 
@@ -122,6 +139,7 @@ and everything else you don't edit are kept when you save. Create and manage you
 Each release on [GitHub Releases](https://github.com/OneKashLabs/KashPass/releases) lists the
 APK's SHA-256. [AppVerifier](https://github.com/soupslurpr/AppVerifier) or
 `apksigner verify --print-certs` shows the signing certificate, which must match the one above.
+Google Play installs carry Google Play's certificate instead.
 Release APKs are reproducible: building the release commit gives the same APK, apart from its
 signature.
 
@@ -148,8 +166,6 @@ Requires JDK 21 and an Android SDK with platform 37 (`sdk.dir` in `local.propert
 - `vault-core`: pure Kotlin. KDBX 4 reading and writing, key derivation and the open and save
   checks, tested on the JVM.
 - `app`: Jetpack Compose UI with Material 3, and the file access through Android's file picker.
-- KDBX parsing and cryptography are KashPass's own code, with no third-party KDBX or crypto
-  library. Every file KashPass saves is tested to open in KeePass 2.
 - Dependencies are pinned and checksum-verified (`gradle/verification-metadata.xml`).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately, as described in
@@ -161,7 +177,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately, as des
 
 <div align="center">
 
-**[Issues](https://github.com/OneKashLabs/KashPass/issues)** · **[Releases](https://github.com/OneKashLabs/KashPass/releases)** · **[Changelog](CHANGELOG.md)** · **[Privacy](PRIVACY.md)** · **[Security](SECURITY.md)**
+**[Website](https://kashpass.onekash.org)** · **[Issues](https://github.com/OneKashLabs/KashPass/issues)** · **[Releases](https://github.com/OneKashLabs/KashPass/releases)** · **[Changelog](CHANGELOG.md)** · **[Privacy](PRIVACY.md)** · **[Security](SECURITY.md)**
 
 Copyright (C) 2026 onekash labs. Licensed under the [GNU Affero General Public License v3.0](LICENSE)
 or (at your option) any later version. Third-party notices: [NOTICE](NOTICE).
