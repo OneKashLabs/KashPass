@@ -11,17 +11,30 @@ import org.onekash.kashpass.vault.doc.KdbxTime
 import org.onekash.kashpass.vault.doc.ProtectedText
 import org.onekash.kashpass.vault.doc.Uuids
 import org.onekash.kashpass.vault.doc.VaultDocument
+import org.onekash.kashpass.vault.otp.OtpChange
+import org.onekash.kashpass.vault.otp.OtpKey
+import org.onekash.kashpass.vault.otp.OtpLink
+import org.onekash.kashpass.vault.otp.OtpReading
+import org.onekash.kashpass.vault.otp.OtpSpec
 import org.onekash.kashpass.vault.xml.XmlChars
 import org.onekash.kashpass.vault.xml.XmlElement
 import org.onekash.kashpass.vault.xml.XmlText
 
 /**
  * Edits and adds entries on a copy of the document; the input document is never changed. Entries
- * are named by the ids the index shows. [EditEntryTest] and [AddEntryTest] pin each rule.
+ * are named by the ids the index shows. [EditEntryTest] and [AddEntryTest] pin each rule, and
+ * [EntryEditsOtpTest] the one-time code rules.
  */
 object EntryEdits {
 
     private val STANDARD = listOf("Title", "UserName", "Password", "URL", "Notes")
+
+    // Key fields that a new key replaces: those other apps read before `TimeOtp-Secret-Base32`,
+    // and the other `TimeOtp-Secret` encodings.
+    private val OLDER_KEYS = listOf(OtpKey.OTP, "TOTP Seed", "TOTP Settings", OtpKey.SECRET, OtpKey.SECRET_HEX, OtpKey.SECRET_BASE64)
+
+    // Every field [OtpChange.Remove] deletes.
+    private val OTP_KEYS = OLDER_KEYS + OtpKey.SECRET_BASE32 + OtpKey.SETTINGS
 
     // Standard icon numbers of the KDBX `IconID` element.
     private const val ICON_KEY = 0
@@ -40,6 +53,15 @@ object EntryEdits {
             url = values["URL"].plain(),
             notes = values["Notes"].plain(),
         )
+    }
+
+    /** Returns the entry's one-time code ([OtpCurrent]); null when [entryId] is unknown. */
+    fun otpOf(document: VaultDocument, entryId: String): OtpCurrent? {
+        val entry = DocumentIds.entries(document)[entryId] ?: return null
+        val values = current(document, entry)
+        val spec = (OtpKey.read(values) as? OtpReading.Code)?.spec
+        val replaces = OLDER_KEYS.filter { removable(it, values[it]) && values[it].plain().isNotEmpty() }
+        return OtpCurrent(spec, replaces, OTP_KEYS.any { removable(it, values[it]) })
     }
 
     /**
@@ -79,6 +101,14 @@ object EntryEdits {
      * forbids are removed from the changed fields written in clear and kept in those written
      * protected ([protectedKeys]); a field the draft leaves as it is keeps its value. The password
      * is written in clear, cleaned, only when both the entry and Meta store it in clear.
+     *
+     * [EntryDraft.otp] Set writes `TimeOtp-Secret-Base32` protected and `TimeOtp-Length`,
+     * `TimeOtp-Period` and `TimeOtp-Algorithm` in clear, each only when it differs from 6, 30 and
+     * HMAC-SHA-1, and removes the settings fields it does not write and the older key fields
+     * other apps read first: `TimeOtp-Secret`, `-Hex`, `-Base64`, `TOTP Seed`, `TOTP Settings`
+     * and an `otp` field holding an otpauth link or a KeeOtp value (`key=`). Remove deletes all
+     * of these and `TimeOtp-Secret-Base32`. Counter-based `HmacOtp-*` fields stay. A change to
+     * these fields alone is a change like any other.
      */
     fun edit(document: VaultDocument, entryId: String, draft: EntryDraft, now: Instant): EditResult {
         if (DocumentIds.entries(document)[entryId] == null) return EditResult.EntryNotFound
@@ -90,9 +120,13 @@ object EntryEdits {
         val wanted = wanted(sanitized(draft, protectedKeys(document, entryId)))
         val current = current(copy, entry)
         val changed = STANDARD.filter { !same(current[it], entered.getValue(it)) }
-        if (changed.isEmpty()) return EditResult.Unchanged
+        val otp = otpChanges(current, draft.otp)
+        if (changed.isEmpty() && otp.isEmpty()) return EditResult.Unchanged
         snapshot(copy, entry)
         for (key in changed) setField(copy, entry, key, wanted.getValue(key))
+        for ((key, value) in otp) {
+            if (value == null) removeField(copy, entry, key) else setField(copy, entry, key, value, protect = key == OtpKey.SECRET_BASE32)
+        }
         touch(entry, now)
         HistoryTrim.maintain(copy, entry)
         return EditResult.Changed(copy)
@@ -101,7 +135,8 @@ object EntryEdits {
     /**
      * Adds an entry built from [draft] to the group [groupId] (the top level when null): a new
      * [uuid], every time [now], not expiring, a usage count of 1, all five standard fields
-     * protected by the vault's memory protection settings, the icon taken from the group (a key
+     * protected by the vault's memory protection settings, the one-time code fields a
+     * [OtpChange.Set] writes ([edit]), the icon taken from the group (a key
      * for a folder icon, an email icon for an email box), written in the KDBX element order.
      * Characters XML 1.0 forbids are removed from the fields written in clear, as [edit] does.
      * Refuses the recycle bin.
@@ -125,10 +160,10 @@ object EntryEdits {
         times.append(leaf("UsageCount", "1"))
         times.append(leaf("LocationChanged", time))
         entry.append(times)
-        // Fields are written sorted by key; this is that order for the five keys.
-        for (key in listOf("Notes", "Password", "Title", "URL", "UserName")) {
-            entry.append(stringElement(copy, key, wanted.getValue(key), writtenProtected(copy, false, key)))
-        }
+        // Fields are written sorted by key, the order KeePass 2 writes these keys in.
+        val strings = STANDARD.map { Triple(it, wanted.getValue(it), writtenProtected(copy, false, it)) } +
+            otpChanges(emptyMap(), draft.otp).mapNotNull { (key, value) -> value?.let { Triple(key, it, key == OtpKey.SECRET_BASE32) } }
+        for ((key, value, protect) in strings.sortedBy { it.first }) entry.append(stringElement(copy, key, value, protect))
         val autoType = XmlElement("AutoType")
         autoType.append(leaf("Enabled", "True"))
         autoType.append(leaf("DataTransferObfuscation", "0"))
@@ -248,12 +283,53 @@ object EntryEdits {
         history.append(copy)
     }
 
-    private fun setField(document: VaultDocument, entry: XmlElement, key: String, value: FieldText) {
+    // The one-time code field changes [change] makes to an entry holding [current]: a key mapped to
+    // the value to write, or to null to remove every String with that key. Empty when the entry
+    // already holds the result.
+    private fun otpChanges(current: Map<String, FieldText>, change: OtpChange): Map<String, FieldText?> {
+        val target: Map<String, FieldText?> = when (change) {
+            OtpChange.Keep -> return emptyMap()
+            OtpChange.Remove -> OTP_KEYS.associateWith { null }
+            is OtpChange.Set -> {
+                val s = change.setup
+                OLDER_KEYS.associateWith<String, FieldText?> { null } + mapOf(
+                    OtpKey.SECRET_BASE32 to FieldText.Protected(s.secret),
+                    OtpKey.LENGTH to s.digits.takeIf { it != OtpSpec.DEFAULT_DIGITS }?.let { FieldText.Plain(it.toString()) },
+                    OtpKey.PERIOD to s.period.takeIf { it != OtpSpec.DEFAULT_PERIOD }?.let { FieldText.Plain(it.toString()) },
+                    OtpKey.ALGORITHM to s.algorithm.takeIf { it != OtpSpec.DEFAULT_ALGORITHM }?.let { FieldText.Plain(it.fieldName) },
+                )
+            }
+        }
+        return target.filter { (key, value) ->
+            val stored = current[key]
+            if (value == null) {
+                removable(key, stored)
+            } else {
+                stored == null || reveal(stored) != reveal(value) || (stored is FieldText.Protected) != (value is FieldText.Protected)
+            }
+        }
+    }
+
+    // True when [key] holding [value] is a one-time code field an edit removes; an `otp` field
+    // only when it holds an otpauth link or a KeeOtp value.
+    private fun removable(key: String, value: FieldText?): Boolean {
+        if (value == null) return false
+        if (key != OtpKey.OTP) return true
+        val text = reveal(value).trim()
+        return OtpLink.looksLikeLink(text) || text.startsWith("key=", ignoreCase = true) || text.contains("&key=", ignoreCase = true)
+    }
+
+    // Removes every String with [key] and the protected values inside them.
+    private fun removeField(document: VaultDocument, entry: XmlElement, key: String) {
+        for (string in entry.children("String").filter { EntryParts.key(it)?.text() == key }) HistoryTrim.removeSubtree(document, entry, string)
+    }
+
+    private fun setField(document: VaultDocument, entry: XmlElement, key: String, value: FieldText, protect: Boolean? = null) {
         // The last String with the key, and its last Value, take effect (EntryParts).
         val existing = entry.children("String").lastOrNull { EntryParts.key(it)?.text() == key }
         if (existing == null) {
             // A field the entry didn't have, at the end of its fields.
-            val element = stringElement(document, key, value, writtenProtected(document, false, key))
+            val element = stringElement(document, key, value, protect ?: writtenProtected(document, false, key))
             val lastString = entry.children.indexOfLast { it is XmlElement && it.name == "String" }
             val firstAfter = entry.children.indexOfFirst { it is XmlElement && it.name in setOf("Binary", "AutoType", "CustomData", "History") }
             val at = when {
@@ -265,8 +341,7 @@ object EntryEdits {
             return
         }
         val valueElement = EntryParts.value(existing) ?: XmlElement("Value").also { existing.append(it) }
-        val protect = writtenProtected(document, valueElement.attribute("Protected") == "True", key)
-        write(document, valueElement, value, protect)
+        write(document, valueElement, value, protect ?: writtenProtected(document, valueElement.attribute("Protected") == "True", key))
     }
 
     private fun stringElement(document: VaultDocument, key: String, value: FieldText, protect: Boolean): XmlElement {
@@ -279,7 +354,8 @@ object EntryEdits {
     }
 
     // A protected value's text is written by the codec from the protected value; the tree holds
-    // none.
+    // none. A value written in clear loses Protected="True", which would make readers decode its
+    // text as Base64 inner-stream ciphertext ([EntryEditsOtpTest]).
     private fun write(document: VaultDocument, element: XmlElement, value: FieldText, protect: Boolean) {
         if (protect) {
             if (element.attribute("Protected") != "True") element.setAttribute("Protected", "True")
@@ -290,6 +366,7 @@ object EntryEdits {
             }
         } else {
             document.protectedValues.remove(element)
+            element.removeAttribute("Protected")
             element.setText(reveal(value))
         }
     }

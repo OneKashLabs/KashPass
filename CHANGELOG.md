@@ -1,3 +1,9 @@
+## [1.2.0]
+
+- Added: one-time codes (TOTP), hidden until you tap the eye
+- Added: set up a code by scanning a QR code, choosing an image or typing the key
+- Added: the camera permission, asked for only when you scan
+
 ## [1.1.0]
 
 - Added: the unlock screen shows the unlock progress as a percent
@@ -16,5 +22,4 @@ First release.
 - No internet permission
 
 <!-- Newest release on top. Each "## [version]" heading matches the public VERSION_NAME exactly;
-the release workflow takes its section as the GitHub release notes. The short F-Droid notes are
-in fastlane/metadata/android/en-US/changelogs/. -->
+the release workflow takes its section as the GitHub release notes. -->

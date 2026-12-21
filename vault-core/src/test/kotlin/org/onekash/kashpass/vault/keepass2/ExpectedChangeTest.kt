@@ -124,4 +124,42 @@ class ExpectedChangeTest {
         assertEquals(true, KeePassXml.isKdbx41(export(group(g, "G", 48, "<Tags>${h("t")}</Tags>"))))
         assertEquals(true, KeePassXml.isKdbx41(export(entry(e1, "x").replace("<IconID>0</IconID>", "<IconID>0</IconID><QualityCheck>False</QualityCheck>"))))
     }
+
+    private fun withStrings(entry: String, vararg fields: Pair<String, String>) =
+        entry.replace("<String><Key>Password</Key>", fields.joinToString("") { (k, v) -> "<String><Key>$k</Key><Value>${h(v)}</Value></String>" } + "<String><Key>Password</Key>")
+
+    private fun strings(out: KeePassXml) =
+        out.entries().getValue(e1).children("String").associate { it.child("Key")!!.text() to (it.child("Value")!!.text() to (it.child("Value")!!.attribute("ProtectInMemory") == "True")) }
+
+    @Test
+    fun `setting a code writes the protected Base32 key and non-default settings and removes older key fields`() {
+        val link = "otpauth://totp/x?secret=MZXW6YTBOI"
+        val input = export(withStrings(entry(e1, "t"), "otp" to link, "TOTP Seed" to "MZXW6YTBOI", "TimeOtp-Length" to "7"))
+        change.knowOtpTexts(listOf(link))
+        val out = change.apply(input, listOf(CompanionOp.SetOtp(e1, "otpauth://totp/?secret=jbsw%3D&digits=8&algorithm=sha256")))
+        val values = strings(out)
+        assertEquals(setOf("Title", "Password", "TimeOtp-Secret-Base32", "TimeOtp-Length", "TimeOtp-Algorithm"), values.keys)
+        assertEquals(h("jbsw=") to true, values["TimeOtp-Secret-Base32"])
+        assertEquals(h("8") to false, values["TimeOtp-Length"])
+        assertEquals(h("HMAC-SHA-256") to false, values["TimeOtp-Algorithm"])
+        val entry = out.entries().getValue(e1)
+        assertEquals(1, KeePassXml.history(entry).size)
+        assertEquals("3", entry.child("Times")!!.child("UsageCount")!!.text())
+    }
+
+    @Test
+    fun `removing a code deletes the key and settings fields and keeps an otp field that is not a link`() {
+        val input = export(withStrings(entry(e1, "t"), "otp" to "a note", "TimeOtp-Secret-Hex" to "0102", "TimeOtp-Period" to "60"))
+        change.knowOtpTexts(listOf("a note"))
+        val out = change.apply(input, listOf(CompanionOp.RemoveOtp(e1)))
+        assertEquals(setOf("Title", "Password", "otp"), strings(out).keys)
+        assertEquals(1, KeePassXml.history(out.entries().getValue(e1)).size)
+    }
+
+    @Test
+    fun `setting the code an entry already has changes nothing`() {
+        val input = export(entry(e1, "t").replace("<String><Key>Password</Key>", "<String><Key>TimeOtp-Secret-Base32</Key><Value ProtectInMemory=\"True\">${h("JBSW")}</Value></String><String><Key>Password</Key>"))
+        val out = change.apply(input, listOf(CompanionOp.SetOtp(e1, "otpauth://totp/?secret=JBSW")))
+        assertSame(input, out, input)
+    }
 }

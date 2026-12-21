@@ -41,6 +41,7 @@ import org.onekash.kashpass.vault.index.EntryDetails
 import org.onekash.kashpass.vault.index.EntryField
 import org.onekash.kashpass.vault.index.EntryRow
 import org.onekash.kashpass.vault.index.FieldKind
+import org.onekash.kashpass.vault.otp.OtpReading
 import org.onekash.kashpass.vault.index.SearchMatch
 import org.onekash.kashpass.vault.index.SearchText
 import org.onekash.kashpass.vault.open.VaultOpening
@@ -74,8 +75,15 @@ data class BrowseUiState(
     val shownFields: Map<String, ShownField>? = null,
     /** The field whose copy waits for the inline confirm, or null. */
     val copyConfirm: String? = null,
+    /** True while the open entry's sheet shows the banner after a one-time code was set up. */
+    val codeSetUpBanner: Boolean = false,
     /** Names of the open entry's protected fields that are shown in clear. */
     val revealed: Set<String>,
+    /**
+     * True when the open entry's current and next one-time codes are shown; they are hidden by
+     * default and again when the sheet closes, another entry opens or the vault locks.
+     */
+    val codeRevealed: Boolean = false,
     /** True when the vault can be saved, so edit, add and delete controls show. */
     val canEdit: Boolean = false,
     /**
@@ -172,14 +180,21 @@ class BrowseViewModel(
         val chip: Chip = Chip.All,
         val entryId: String? = null,
         val revealed: Set<String> = emptySet(),
+        val codeRevealed: Boolean = false,
         // The open entry's resolved fields, by field name, for [entryId] once resolved.
         val shown: Pair<String, Map<String, ShownField>>? = null,
         val copyConfirm: String? = null,
+        // The entry whose sheet shows the banner after a one-time code was set up; never stored.
+        val codeSetUp: String? = null,
         val bannerDismissed: Boolean = false,
         // Bumped to rebuild the state after Unlocked.searchFocusGiven, olderThan or
         // bytesAfterEndDismissed changes.
         val focusRevision: Int = 0,
-    )
+    ) {
+        // Opens [id] in the sheet (null closes it) with nothing revealed, resolved or confirming
+        // and no set-up banner.
+        fun withEntry(id: String?) = copy(entryId = id, revealed = emptySet(), codeRevealed = false, shown = null, copyConfirm = null, codeSetUp = null)
+    }
 
     private val local = MutableStateFlow(Local(owner = null))
 
@@ -218,12 +233,14 @@ class BrowseViewModel(
                 }
             }
         }
-        // Drop the query, open entry, revealed names and resolved fields as soon as the vault
-        // locks.
+        // Drop the query, open entry, revealed names, resolved fields and search results as soon
+        // as the vault locks.
         viewModelScope.launch {
             sessions.current.filter { it == null }.collect {
                 resolving?.cancel()
                 local.value = Local(owner = null)
+                matchesKey = null
+                matchesValue = emptyMap()
             }
         }
     }
@@ -240,16 +257,17 @@ class BrowseViewModel(
      */
     fun openEntry(id: String) {
         val unlocked = sessions.current.value ?: return
-        change { copy(entryId = id, revealed = emptySet(), shown = null, copyConfirm = null) }
+        change { withEntry(id) }
         resolving?.cancel()
         if (!unlocked.session.isOpen) return
         val details = unlocked.session.index.details(id) ?: return
         val refs = unlocked.session.refs
-        val customNames = details.fields.filter { it.kind == FieldKind.CUSTOM }.map { it.name }
         resolving = viewModelScope.launch {
             val fields = withContext(compute) {
                 details.fields.associate { field ->
-                    val resolved = refs.resolve(field.value, customNames)
+                    // The one-time code key is read as stored, as KeePass 2 reads it.
+                    if (field.kind == FieldKind.OTP_KEY) return@associate field.name to ShownField(field.value, insertsPassword = false, keepsPlaceholders = false)
+                    val resolved = refs.resolve(field.value, details.customNames)
                     field.name to ShownField(resolved.value, resolved.insertsPassword, resolved.keepsPlaceholders)
                 }
             }
@@ -260,8 +278,20 @@ class BrowseViewModel(
 
     fun closeEntry() {
         resolving?.cancel()
-        change { copy(entryId = null, revealed = emptySet(), shown = null, copyConfirm = null) }
+        change { withEntry(null) }
     }
+
+    /**
+     * Opens [id]'s sheet with the banner that asks for a code on the site, after a save that set
+     * up its one-time code.
+     */
+    fun showCodeSetUp(id: String) {
+        openEntry(id)
+        change { if (entryId == id) copy(codeSetUp = id) else this }
+    }
+
+    /** Hides the set-up banner; it is not stored. */
+    fun dismissCodeSetUp() = change { copy(codeSetUp = null) }
 
     /**
      * Opens the only result of the current search, read from the index at call time (the query
@@ -288,6 +318,9 @@ class BrowseViewModel(
     private var matchesKey: Triple<Unlocked, Chip, String>? = null
     private var matchesValue: Map<String, SearchMatch> = emptyMap()
 
+    /** True while search results built from the vault are cached; false after a lock. */
+    internal val holdsSearchMatches: Boolean get() = matchesKey != null
+
     private fun matchesFor(unlocked: Unlocked, chip: Chip, query: String, rows: List<EntryRow>): Map<String, SearchMatch> {
         val key = Triple(unlocked, chip, query)
         if (key != matchesKey) {
@@ -297,6 +330,9 @@ class BrowseViewModel(
         }
         return matchesValue
     }
+
+    /** Shows or hides the open entry's current and next one-time codes together. */
+    fun toggleCodeReveal() = change { copy(codeRevealed = !codeRevealed) }
 
     fun toggleReveal(fieldName: String) = change {
         copy(revealed = if (fieldName in revealed) revealed - fieldName else revealed + fieldName)
@@ -331,6 +367,21 @@ class BrowseViewModel(
         val shown = shownField(field) ?: return false
         change { copy(copyConfirm = null) }
         return copyToClipboard(shown.value.reveal())
+    }
+
+    /**
+     * Copies [code], the one-time code the open entry's code row showed at the tap (marked
+     * sensitive, cleared later). Copies nothing unless [code] is that entry's code for the current
+     * or the previous period, so a tap at a period boundary copies what was on screen.
+     */
+    fun copyCode(code: String): Boolean {
+        val unlocked = sessions.current.value ?: return false
+        if (!unlocked.session.isOpen) return false
+        val id = local.value.forSession(unlocked).entryId ?: return false
+        val spec = (unlocked.session.index.details(id)?.oneTimeCode as? OtpReading.Code)?.spec ?: return false
+        val now = Math.floorDiv(clock.millis(), 1000L)
+        if (code != spec.code(now) && code != spec.code(now - spec.period)) return false
+        return copyToClipboard(code)
     }
 
     /** Closes the inline confirm without copying. */
@@ -387,7 +438,7 @@ class BrowseViewModel(
     /** Closes the open entry and searches for [tag] ([SearchText.tagQuery]). */
     fun searchTag(tag: String) {
         resolving?.cancel()
-        change { copy(entryId = null, revealed = emptySet(), shown = null, copyConfirm = null, query = SearchText.tagQuery(tag)) }
+        change { withEntry(null).copy(query = SearchText.tagQuery(tag)) }
     }
 
     /** Records that the offer card was shown, so it isn't offered again for this file. */
@@ -482,7 +533,9 @@ class BrowseViewModel(
             openEntry = l.entryId?.takeIf { it !in hidden }?.let(index::details),
             shownFields = l.shown?.takeIf { it.first == l.entryId }?.second,
             copyConfirm = l.copyConfirm,
+            codeSetUpBanner = l.codeSetUp != null && l.codeSetUp == l.entryId,
             revealed = l.revealed,
+            codeRevealed = l.codeRevealed,
             searchFocusPending = !unlocked.searchFocusGiven,
             // While a save runs nothing else changes the vault: a change made then would be built
             // from a document the running save is about to replace.

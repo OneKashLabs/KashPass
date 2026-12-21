@@ -33,22 +33,16 @@ internal class ExpectedChange(private val key: ByteArray, private val now: Insta
                 is CompanionOp.Add -> add(xml, op)
                 is CompanionOp.Delete -> delete(xml, op.entry, kdbx41)
                 is CompanionOp.DeleteCustomData -> error("KashPass offers no custom data editing")
+                is CompanionOp.SetOtp -> setOtp(xml, op)
+                is CompanionOp.RemoveOtp -> entryDialog(xml, op.entry) { entry -> OTP_FIELDS.forEach { removeString(entry, it) }; removeOlderOtp(entry) }
             }
             renumberPool(xml)
         }
         return xml
     }
 
-    // KeePass 2's entry dialog save: a copy without History appended to the history, the field
-    // set, LastModificationTime and LastAccessTime now and one more use, then the history trimmed
-    // by item count, oldest LastModificationTime first.
-    private fun edit(xml: KeePassXml, op: CompanionOp.Edit) {
-        val entry = xml.entries()[op.entry] ?: error("no entry ${op.entry}")
-        val snapshot = KeePassXml.copyOf(entry)
-        snapshot.child("History")?.let { snapshot.remove(it) }
-        val history = entry.child("History") ?: XmlElement("History").also { entry.append(it) }
-        clearText(history)
-        history.append(snapshot)
+    // The entry dialog with one standard field set ([entryDialog]).
+    private fun edit(xml: KeePassXml, op: CompanionOp.Edit) = entryDialog(xml, op.entry) { entry ->
         val string = entry.children("String").firstOrNull { it.child("Key")?.text() == op.field }
             ?: XmlElement("String").also { s ->
                 s.append(leaf("Key", op.field))
@@ -56,6 +50,64 @@ internal class ExpectedChange(private val key: ByteArray, private val now: Insta
                 entry.append(s)
             }
         string.child("Value")!!.setText(hash(op.value))
+    }
+
+    // A one-time code set up from a label-less totp link: TimeOtp-Secret-Base32 protected with
+    // the link's secret as written, the settings fields only when not 6, 30 and HMAC-SHA-1, every
+    // other key field removed.
+    private fun setOtp(xml: KeePassXml, op: CompanionOp.SetOtp) = entryDialog(xml, op.entry) { entry ->
+        val query = op.link.substringAfter('?').split('&').associate { it.substringBefore('=') to java.net.URLDecoder.decode(it.substringAfter('='), "UTF-8") }
+        OTP_FIELDS.forEach { removeString(entry, it) }
+        removeOlderOtp(entry)
+        setString(entry, "TimeOtp-Secret-Base32", query.getValue("secret"), protect = true)
+        query["digits"]?.takeIf { it != "6" }?.let { setString(entry, "TimeOtp-Length", it, protect = false) }
+        query["period"]?.takeIf { it != "30" }?.let { setString(entry, "TimeOtp-Period", it, protect = false) }
+        query["algorithm"]?.uppercase()?.takeIf { it != "SHA1" }?.let { setString(entry, "TimeOtp-Algorithm", "HMAC-SHA-" + it.removePrefix("SHA"), protect = false) }
+    }
+
+    private fun removeString(entry: XmlElement, key: String) {
+        entry.children("String").filter { it.child("Key")?.text() == key }.forEach { entry.remove(it) }
+    }
+
+    private fun removeOlderOtp(entry: XmlElement) {
+        for (key in listOf("TOTP Seed", "TOTP Settings", "TimeOtp-Secret", "TimeOtp-Secret-Hex", "TimeOtp-Secret-Base64")) removeString(entry, key)
+        // The export holds an HMAC, not the text, so the input's otp text comes from [otpTexts].
+        val otp = entry.children("String").firstOrNull { it.child("Key")?.text() == "otp" } ?: return
+        val text = otpTexts[otp.child("Value")?.text()?.trim()] ?: return
+        val t = text.trim()
+        if (t.startsWith("otpauth://", ignoreCase = true) || t.startsWith("key=", ignoreCase = true) || t.contains("&key=", ignoreCase = true)) entry.remove(otp)
+    }
+
+    private fun setString(entry: XmlElement, key: String, value: String, protect: Boolean) {
+        removeString(entry, key)
+        entry.append(XmlElement("String").also { s ->
+            s.append(leaf("Key", key))
+            s.append(leaf("Value", hash(value)).also { if (protect) it.setAttribute("ProtectInMemory", "True") })
+        })
+    }
+
+    /** The inputs' otp field texts by their HMAC, so [removeOlderOtp] can test them. */
+    private val otpTexts = HashMap<String, String>()
+
+    /** Lets [removeOlderOtp] recognize [texts] as otp field values. */
+    fun knowOtpTexts(texts: Collection<String>) {
+        for (t in texts) otpTexts[hash(t)] = t
+    }
+
+    // KeePass 2's entry dialog save around [change], when it changes the entry: a copy without
+    // History appended to the history, LastModificationTime and LastAccessTime now and one more
+    // use, then the history trimmed by item count, oldest LastModificationTime first.
+    private fun entryDialog(xml: KeePassXml, uuid: String, change: (XmlElement) -> Unit) {
+        val entry = xml.entries()[uuid] ?: error("no entry $uuid")
+        val snapshot = KeePassXml.copyOf(entry)
+        snapshot.child("History")?.let { snapshot.remove(it) }
+        change(entry)
+        // A dialog closed with nothing changed leaves the entry as it was: no history, no times.
+        val after = KeePassXml.copyOf(entry).also { e -> e.child("History")?.let { e.remove(it) } }
+        if (KeePassXml(after).flat() == KeePassXml(snapshot).flat()) return
+        val history = entry.child("History") ?: XmlElement("History").also { entry.append(it) }
+        clearText(history)
+        history.append(snapshot)
         val times = entry.child("Times")!!
         times.child("LastModificationTime")!!.setText(time)
         times.child("LastAccessTime")!!.setText(time)
@@ -216,6 +268,9 @@ internal class ExpectedChange(private val key: ByteArray, private val now: Insta
 
 
     companion object {
+        /** Every TimeOtp field a one-time code removal deletes. */
+        val OTP_FIELDS = listOf("TimeOtp-Secret-Base32", "TimeOtp-Length", "TimeOtp-Period", "TimeOtp-Algorithm")
+
         /**
          * The UUID ExpectedChange gives a recycle bin it creates; compare with a
          * [KeePassXml.Normal] input, which maps new UUIDs.

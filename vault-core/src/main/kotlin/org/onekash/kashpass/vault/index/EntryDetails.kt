@@ -2,6 +2,7 @@ package org.onekash.kashpass.vault.index
 
 import java.time.Instant
 import org.onekash.kashpass.vault.doc.ProtectedText
+import org.onekash.kashpass.vault.otp.OtpReading
 
 /** Everything the details sheet shows for one entry, in display order. */
 data class EntryDetails(
@@ -18,16 +19,26 @@ data class EntryDetails(
     val expiry: Instant? = null,
     /** Tags, split on ',' and ';', trimmed, with no empty tags. */
     val tags: List<String> = emptyList(),
+    /** The code the entry's key fields give, or why none; null when it has no such fields. */
+    val oneTimeCode: OtpReading? = null,
+    /**
+     * Every custom field key of the entry, including those [fields] leaves out because the code
+     * row stands for them ([OtpReading.Code.foldedFields]).
+     */
+    val customNames: List<String> = emptyList(),
 )
 
-/** Which field a row is; standard kinds get localized labels in the app. */
-enum class FieldKind { USER_NAME, PASSWORD, URL, CUSTOM, NOTES }
+/**
+ * Which field a row is; standard kinds get localized labels in the app. [OTP_KEY] is the custom
+ * field holding the one-time code key ([OtpReading.Code.keyField]), shown with its own label.
+ */
+enum class FieldKind { USER_NAME, PASSWORD, URL, CUSTOM, NOTES, OTP_KEY }
 
 /** One field of an entry. [name] is the field's key, shown as the label for custom fields. */
 data class EntryField(val name: String, val kind: FieldKind, val value: FieldValue) {
     /**
-     * True when the field is masked as stored: the password, or a protected custom field
-     * ([VaultIndex]). The entry sheet also masks a value that inserts a password.
+     * True when the field is masked: the password, a protected custom field, or the one-time code
+     * key ([VaultIndex]). The entry sheet also masks a value that inserts a password.
      */
     val isProtected: Boolean get() = value is FieldValue.Protected
 }

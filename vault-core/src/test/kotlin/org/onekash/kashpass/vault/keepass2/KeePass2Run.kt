@@ -190,6 +190,25 @@ object KeePass2Run {
         }
     }
 
+    /**
+     * KeePass 2's `{TIMEOTP}` for every current entry of each file at each of [times] (Unix
+     * seconds), from `keepass2-read.sh --totp` (TotpVault.cs); returns, per file name, the HMAC of
+     * the code per entry UUID (upper-case hex) and time, or null where KeePass 2 gives no code.
+     */
+    internal fun keepass2Totp(files: List<VaultFile>, key: ByteArray, times: List<Long>): Map<String, Map<Pair<String, Long>, String?>> {
+        val run = runTool("keepass2-totp", "keepass2-read.sh", "--totp", files, key) { input ->
+            File(input, "totp-times.txt").writeText(times.joinToString("\n", postfix = "\n"))
+        }
+        return files.associate { f ->
+            val out = File(run.output, f.name + ".totp")
+            if (!out.isFile) fail("KeePass 2 wrote no codes for ${f.name}: ${File(run.output, f.name + ".totp.refused").takeIf { it.isFile }?.readText()}; log: ${run.log.path}")
+            f.name to out.readLines().filter { it.isNotEmpty() }.associate { line ->
+                val (uuid, time, mac) = line.split('\t')
+                (uuid to time.toLong()) to mac.takeIf { it != "-" }
+            }
+        }
+    }
+
     /** Files per KeePass 2 call, so no call nears the 20-minute timeout. */
     const val BATCH = 40
 

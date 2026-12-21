@@ -73,6 +73,21 @@ class KeePass2XmlExportDiffTest {
         Case("delete A to the bin, then delete A again", { t -> t.a?.let { listOf(CompanionOp.Delete(it), CompanionOp.Delete(it)) } }),
         Case("delete the entry already in the bin", { t -> t.binEntry?.let { listOf(CompanionOp.Delete(it)) } }),
         Case(
+            "set a one-time code",
+            { t -> t.a?.let { listOf(CompanionOp.SetOtp(it, "otpauth://totp/?secret=JBSWY3DPEHPK3PXP&digits=8&period=60&algorithm=sha256")) } },
+            precondition = { t -> if (historyOf(t, t.a!!) + 1 > maxItems(t) && maxItems(t) >= 0) "the target's history reaches the limit" else null },
+        ),
+        Case(
+            "set a one-time code with a lowercase padded secret",
+            { t -> t.b?.let { listOf(CompanionOp.SetOtp(it, "otpauth://totp/?secret=jbswy3dpehpk3pxp====")) } },
+            precondition = { t -> if (historyOf(t, t.b!!) + 1 > maxItems(t) && maxItems(t) >= 0) "the target's history reaches the limit" else null },
+        ),
+        Case(
+            "set, then remove a one-time code",
+            // Two history items: not applicable where the target's history would reach the limit.
+            { t -> t.a?.takeIf { maxItems(t) < 0 || historyOf(t, it) + 2 <= maxItems(t) }?.let { listOf(CompanionOp.SetOtp(it, "otpauth://totp/?secret=JBSWY3DPEHPK3PXP"), CompanionOp.RemoveOtp(it)) } },
+        ),
+        Case(
             "edit trims history by count",
             { t -> t.three?.let { listOf(CompanionOp.Edit(it, "Password", "three-4")) } },
             precondition = { t -> if (historyOf(t, t.three!!) != maxItems(t)) "the entry is not at the item limit" else null },
@@ -103,6 +118,7 @@ class KeePass2XmlExportDiffTest {
         for (f in inputs) {
             val t = targets(inputXml.getValue(f.name))
             opened[f.name] = CompanionRig.open(f).document
+            change.knowOtpTexts(otpTexts(opened.getValue(f.name)))
             targetLines += "${f.name}: A=${t.a} B=${t.b} group=${t.addGroup} bin=${if (t.xml.bin() != null) "present" else "missing"} binEntry=${t.binEntry}"
             for (c in cases) {
                 val ops = c.ops(t)
@@ -143,6 +159,25 @@ class KeePass2XmlExportDiffTest {
         out.append(if (problems.isEmpty()) "No differences.\n" else "Differences (${problems.size}):\n\n" + KeePass2Files.bullets(problems) + "\n")
         KeePass2Files.writeReport("xml-export-diff.md", out.toString())
         if (problems.isNotEmpty()) fail("${problems.size} differences:\n" + problems.take(30).joinToString("\n"))
+    }
+
+    // Every otp field text of [document]'s entries, history included.
+    private fun otpTexts(document: VaultDocument): List<String> {
+        val out = mutableListOf<String>()
+        fun walk(e: org.onekash.kashpass.vault.xml.XmlElement) {
+            if (e.name == "Entry") {
+                for (field in org.onekash.kashpass.vault.doc.EntryView(e, document).fields()) {
+                    if (field.key != "otp") continue
+                    out += when (val v = field.value) {
+                        is org.onekash.kashpass.vault.doc.FieldText.Plain -> v.text
+                        is org.onekash.kashpass.vault.doc.FieldText.Protected -> v.value.reveal()
+                    }
+                }
+            }
+            e.elements().forEach(::walk)
+        }
+        walk(document.xml.root)
+        return out
     }
 
     // Checks KashPass's own reading of its save against what the export cannot show.

@@ -22,7 +22,7 @@ import org.xmlpull.v1.XmlPullParser
 class ManifestPermissionsTest {
 
     @Test
-    fun `the app requests only biometric, hide overlays and AndroidX's receiver permission`() {
+    fun `the app requests only biometric, hide overlays, camera and AndroidX's receiver permission`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
 
         // AndroidX defines DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION at signature level under the
@@ -31,6 +31,8 @@ class ManifestPermissionsTest {
         val allowed = setOf(
             "android.permission.USE_BIOMETRIC",
             "android.permission.HIDE_OVERLAY_WINDOWS",
+            // Runtime: asked for only when the user taps Scan QR code in the editor.
+            "android.permission.CAMERA",
             "${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         )
         assertEquals(allowed, requestedPermissions(context))

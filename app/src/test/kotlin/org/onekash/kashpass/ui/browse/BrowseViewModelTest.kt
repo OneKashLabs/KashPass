@@ -82,6 +82,18 @@ class BrowseViewModelTest {
     private fun BrowseViewModel.titles() = state().rows.map { it.title }
 
     @Test
+    fun `a lock drops the search results built from the vault`() = runTest(dispatcher) {
+        unlock()
+        val vm = vm()
+        vm.setQuery("mail")
+        assertTrue(vm.state().matches.isNotEmpty())
+        assertTrue(vm.holdsSearchMatches)
+        sessions.lock()
+        assertNull(vm.current())
+        assertFalse(vm.holdsSearchMatches)
+    }
+
+    @Test
     fun `the browser lists entries outside the bin A to Z, untitled last, under All`() = runTest(dispatcher) {
         unlock()
         val state = vm().state()
@@ -225,7 +237,7 @@ class BrowseViewModelTest {
         vm.openEntry(mail.id)
         val details = checkNotNull(vm.state().openEntry)
         assertEquals(
-            listOf(FieldKind.USER_NAME, FieldKind.PASSWORD, FieldKind.URL, FieldKind.CUSTOM, FieldKind.CUSTOM, FieldKind.NOTES),
+            listOf(FieldKind.USER_NAME, FieldKind.PASSWORD, FieldKind.URL, FieldKind.CUSTOM, FieldKind.NOTES, FieldKind.OTP_KEY),
             details.fields.map { it.kind },
         )
         assertEquals(emptySet<String>(), vm.state().revealed)
@@ -238,6 +250,39 @@ class BrowseViewModelTest {
         vm.closeEntry()
         assertNull(vm.state().openEntry)
         assertEquals(emptySet<String>(), vm.state().revealed)
+    }
+
+    @Test
+    fun `codes show on toggle and hide again on close, another entry, a tag search, set-up and lock`() = runTest(dispatcher) {
+        unlock()
+        val vm = vm()
+        val mail = vm.state().rows.single { it.title == "Example Mail" }.id
+        val bank = vm.state().rows.single { it.title == "Example Bank" }.id
+        vm.openEntry(mail)
+        assertFalse(vm.state().codeRevealed)
+        vm.toggleCodeReveal()
+        assertTrue(vm.state().codeRevealed)
+        vm.toggleCodeReveal()
+        assertFalse(vm.state().codeRevealed)
+        vm.toggleCodeReveal()
+        vm.closeEntry()
+        assertFalse(vm.state().codeRevealed)
+        vm.openEntry(mail)
+        vm.toggleCodeReveal()
+        vm.openEntry(bank)
+        assertFalse(vm.state().codeRevealed)
+        vm.toggleCodeReveal()
+        vm.searchTag("x")
+        assertFalse(vm.state().codeRevealed)
+        vm.openEntry(mail)
+        vm.toggleCodeReveal()
+        vm.showCodeSetUp(mail)
+        assertTrue(vm.state().codeSetUpBanner)
+        assertFalse(vm.state().codeRevealed)
+        vm.toggleCodeReveal()
+        sessions.lock()
+        unlock()
+        assertFalse(vm.state().codeRevealed)
     }
 
     @Test
@@ -259,7 +304,45 @@ class BrowseViewModelTest {
         val fields = vm.state().openEntry!!.fields
         assertEquals(CopyOutcome.COPIED, vm.copy(fields.single { it.name == "Password" }))
         assertEquals(CopyOutcome.COPIED, vm.copy(fields.single { it.name == "otp" }))
-        assertEquals(listOf("mail-pass", "otpauth://totp/mail?secret=JBSWY3DPEHPK3PXP"), copies)
+        assertEquals(listOf("mail-pass", "JBSWY3DPEHPK3PXP"), copies)
+    }
+
+    @Test
+    fun `copyCode copies the digits of the open entry's code for this or the last period only`() = runTest(dispatcher) {
+        unlock()
+        val at = java.time.Instant.parse("2026-12-20T12:00:00Z")
+        val vm = BrowseViewModel(sessions, opener, clock = java.time.Clock.fixed(at, java.time.ZoneOffset.UTC), compute = compute) { text -> copies += text; true }
+        assertEquals(false, vm.copyCode("123456"))
+        vm.openEntry(vm.state().rows.single { it.title == "Example Mail" }.id)
+        val spec = (vm.state().openEntry!!.oneTimeCode as org.onekash.kashpass.vault.otp.OtpReading.Code).spec
+        val now = at.epochSecond
+        val current = spec.code(now)
+        val last = spec.code(now - 30)
+        val next = spec.code(now + 30)
+        assertEquals(true, vm.copyCode(current))
+        assertEquals(true, vm.copyCode(last))
+        assertEquals(false, vm.copyCode(next))
+        assertEquals(false, vm.copyCode("not a code"))
+        assertEquals(listOf(current, last), copies)
+        vm.closeEntry()
+        assertEquals(false, vm.copyCode(current))
+        assertEquals(2, copies.size)
+    }
+
+    @Test
+    fun `a set-up entry opens with the banner until it is dismissed or the sheet closes`() = runTest(dispatcher) {
+        unlock()
+        val vm = vm()
+        val id = vm.state().rows.single { it.title == "Example Mail" }.id
+        vm.showCodeSetUp(id)
+        assertEquals(id, vm.state().openEntry?.id)
+        assertEquals(true, vm.state().codeSetUpBanner)
+        vm.dismissCodeSetUp()
+        assertEquals(false, vm.state().codeSetUpBanner)
+        vm.showCodeSetUp(id)
+        vm.closeEntry()
+        vm.openEntry(id)
+        assertEquals(false, vm.state().codeSetUpBanner)
     }
 
     private suspend fun openHolder(): Pair<BrowseViewModel, List<org.onekash.kashpass.vault.index.EntryField>> {

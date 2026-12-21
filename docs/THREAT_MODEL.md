@@ -142,6 +142,8 @@ flowchart LR
 | I | The keyboard learns what you type | Password fields use a password keyboard; protected fields ask the keyboard not to learn | `NoLearningInputTest`, `EntryEditorTest` | Partly mitigated: title, user name, URL and notes keep normal typing help |
 | I | An autofill service reads or offers to save fields | Autofill is off for every field and window | `EntryEditorTest`, `LockScreenTest`, `MainActivityTest` | Mitigated |
 | I | Another app or a keyboard's clipboard history reads a copied password | The clip is marked sensitive and cleared 30 seconds later (if Android has stopped KashPass by then, as soon as it runs again), and on lock | `SensitiveClipboardTest` | Partly mitigated: a keyboard that ignores the sensitive mark can keep a copy |
+| I | Camera frames or a chosen image of a one-time code's QR code are kept or seen by another app | The camera is asked for only at Scan QR code; frames are decoded in memory and never written; the preview draws inside KashPass's secure window; an image comes through the Photo Picker and is read in memory | `QrCodeReaderTest`, `EditorViewModelTest`, `ManifestPermissionsTest` | Mitigated |
+| T | A malformed QR code or image (huge dimensions, hostile payload) crashes KashPass or writes a field the user did not see | Images are downsampled to at most 2048 pixels a side before decoding; a decode error is "no QR code"; a QR code fills the key field, and an empty title and user name on a new entry, all shown before Save | `QrCodeReaderTest`, `OtpInputTest`, `EditorViewModelTest` | Mitigated |
 
 ### Other apps (B4)
 
@@ -172,7 +174,7 @@ flowchart LR
 |---|---|---|---|---|
 | T | A dependency download is swapped | Gradle checks every artifact's SHA-256 and the wrapper's checksum | | Mitigated |
 | T | A dependency update changes how vaults are read or written | No KDBX or crypto library is in the build, and the test run fails on an import or library outside a reviewed list | `DependencyRuleTest` | Mitigated |
-| E | A library or a manifest edit adds a permission, such as internet access | The test run fails on any permission outside the allowed three in the merged manifest, and on `java.net` in the app's code | `ManifestPermissionsTest`, `ArchitectureRulesTest` | Mitigated |
+| E | A library or a manifest edit adds a permission, such as internet access | The test run fails on any permission outside the allowed four in the merged manifest, and on `java.net` in the app's code | `ManifestPermissionsTest`, `ArchitectureRulesTest` | Mitigated |
 | T | The released APK differs from the source | Release APKs are reproducible; anyone can rebuild and compare | | Mitigated |
 | S, T | The signing key leaks and someone signs an update that installs over KashPass | A dedicated release key, used only for KashPass | | Accepted |
 | T | A runtime library has a known vulnerability | Few runtime libraries, pinned and reviewed | | Partly mitigated: no automated vulnerability scan |
@@ -208,7 +210,7 @@ flowchart LR
 | CODE-3: The app only uses software components without known vulnerabilities. | Partly: no automated vulnerability scan. See Build and release. |
 | CODE-4: The app validates and sanitizes all untrusted inputs. | The vault file, key file and intents are untrusted. See Vault file and storage app, and Other apps. |
 | RESILIENCE-1 to 4: platform integrity, anti-tampering, anti-static and anti-dynamic analysis. | Not implemented: KashPass doesn't detect root, tampering or debuggers. A check that runs on the phone it checks can be bypassed there, and a rooted phone is out of scope. |
-| PRIVACY-1: The app minimizes access to sensitive data and resources. | Two install-time permissions, plus the receiver permission AndroidX defines for the app (`ManifestPermissionsTest`); reads and writes only the file you pick. |
+| PRIVACY-1: The app minimizes access to sensitive data and resources. | Two install-time permissions, the camera asked for only at Scan QR code, plus the receiver permission AndroidX defines for the app (`ManifestPermissionsTest`); reads and writes only the file you pick. |
 | PRIVACY-2: The app prevents identification of the user. | No accounts, identifiers, analytics or network access. |
 | PRIVACY-3: The app is transparent about data collection and usage. | [PRIVACY.md](../PRIVACY.md) lists everything stored on the phone. |
 | PRIVACY-4: The app offers user control over their data. | You set Copies to keep, delete single backups except the newest, turn biometric unlock off, or clear the app's data. |

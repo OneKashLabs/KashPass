@@ -8,6 +8,7 @@ import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import org.onekash.kashpass.R
+import org.onekash.kashpass.platform.AutomaticTime
 import org.onekash.kashpass.platform.BiometricAvailability
 import org.onekash.kashpass.platform.PromptTexts
 import org.onekash.kashpass.platform.SystemBiometricPrompt
@@ -15,6 +16,7 @@ import org.onekash.kashpass.session.BiometricUnlock
 import org.onekash.kashpass.ui.components.openWebLink
 import org.onekash.kashpass.ui.components.rememberUndoWindow
 import org.onekash.kashpass.ui.format.biometricNames
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -28,7 +30,8 @@ import org.onekash.kashpass.vault.open.VaultOpening
 /**
  * Wires [BrowseScreen] to its view model and the sensitive clipboard; empty while locked.
  * [messages] are texts to show once (results of edits and saves made elsewhere); [onEdit] and
- * [onAdd] open the editor, which the activity hosts.
+ * [onAdd] open the editor, which the activity hosts; [codeSetUp] reports its saves that set up a
+ * one-time code.
  */
 @Composable
 fun BrowseRoute(
@@ -48,8 +51,11 @@ fun BrowseRoute(
     onSaveAsNewFile: () -> Unit = {},
     /** The remembered vault that Save as new file puts a copy in place of, or null. */
     saveAsNewReplaces: () -> String? = { null },
+    /** Entry ids whose one-time code a save just set up; each opens its sheet with a banner. */
+    codeSetUp: Flow<String> = emptyFlow(),
 ) {
     val vm = viewModel { BrowseViewModel(sessions, opener, saves, copyToClipboard = copyToClipboard, biometric = biometric) }
+    LaunchedEffect(vm, codeSetUp) { codeSetUp.collect(vm::showCodeSetUp) }
     val state by vm.uiState.collectAsStateWithLifecycle()
     val current = state ?: return
     val names = biometricNames(availability)
@@ -74,6 +80,7 @@ fun BrowseRoute(
         onOpenEntry = vm::openEntry,
         onCloseEntry = vm::closeEntry,
         onToggleReveal = vm::toggleReveal,
+        onToggleCodeReveal = vm::toggleCodeReveal,
         onCopy = vm::copy,
         onDismissWeakWarning = vm::dismissWeakWarning,
         onOpenSettings = onOpenSettings,
@@ -106,5 +113,9 @@ fun BrowseRoute(
         },
         onDismissOffer = vm::dismissOffer,
         onOfferShown = vm::offerShown,
+        onCopyCode = vm::copyCode,
+        onDismissCodeSetUp = vm::dismissCodeSetUp,
+        // Read when an entry opens; the setting rarely changes while a sheet is open.
+        manualTime = remember(current.openEntry?.id) { AutomaticTime.isOff(context) },
     )
 }

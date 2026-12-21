@@ -6,9 +6,9 @@
   [SECURITY.md](SECURITY.md).
 - For a new feature, open an issue first, so we can agree it fits before you write code. Bug fixes
   can go straight to a pull request.
-- KashPass has no internet access and declares two permissions, for biometric unlock and for
-  hiding other apps' overlays. A pull request that adds a permission or a networking library is
-  not merged.
+- KashPass has no internet access and declares three permissions: biometric unlock, hiding other
+  apps' overlays, and the camera for scanning a one-time code's QR code. A pull request that adds a
+  permission or a networking library is not merged.
 
 ## Pull requests
 

@@ -9,7 +9,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import java.time.Instant
 import java.time.ZoneOffset
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -76,6 +79,146 @@ class EntrySheetTest {
                 onOpenUrl = { opened += it; true },
                 onTag = { tags += it },
             )
+        }
+    }
+
+    // The RFC 6238 SHA-1 key "12345678901234567890" in Base32.
+    private val otpSetup = (org.onekash.kashpass.vault.otp.OtpInput.parse("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ") as org.onekash.kashpass.vault.otp.OtpInput.Valid).setup
+
+    private fun codeDetails(otherKeyDiffers: Boolean = false) = details().copy(
+        fields = listOf(
+            EntryField("Password", FieldKind.PASSWORD, FieldValue.Protected(org.onekash.kashpass.vault.doc.ProtectedText.of("pw"))),
+            EntryField("URL", FieldKind.URL, FieldValue.Plain("https://example.com")),
+            EntryField("TimeOtp-Secret-Base32", FieldKind.OTP_KEY, FieldValue.Protected(otpSetup.secret)),
+        ),
+        oneTimeCode = org.onekash.kashpass.vault.otp.OtpReading.Code(otpSetup.spec(), "TimeOtp-Secret-Base32", otpSetup.secret, setOf("TimeOtp-Secret-Base32"), otherKeyDiffers),
+    )
+
+    private val codes = mutableListOf<String>()
+    private var codeToggles = 0
+
+    // 59 s after the epoch, in the RFC 6238 test vector's period; the sheet's clock follows the
+    // test's main clock.
+    private fun showCode(details: EntryDetails, startMillis: Long = 59_000L, manualTime: Boolean = false, codeRevealed: Boolean = true) {
+        rule.mainClock.autoAdvance = false
+        val base = rule.mainClock.currentTime
+        rule.setContent {
+            KashPassTheme {
+                EntrySheet(
+                    details = details,
+                    revealed = emptySet(),
+                    snackbar = SnackbarHostState(),
+                    onDismiss = {},
+                    onToggleReveal = {},
+                    onCopy = { field, _, _ -> copied += field.name },
+                    shown = asStored(details),
+                    now = now,
+                    zone = zone,
+                    codeClock = { startMillis + rule.mainClock.currentTime - base },
+                    manualTime = manualTime,
+                    onCopyCode = { code, _, _ -> codes += code },
+                    codeRevealed = codeRevealed,
+                    onToggleCodeReveal = { codeToggles++ },
+                )
+            }
+        }
+        rule.mainClock.advanceTimeByFrame()
+    }
+
+    @Test
+    fun `codes are hidden until shown, the ring's seconds stay, and the row copies while hidden`() {
+        showCode(codeDetails(), codeRevealed = false)
+        rule.onNodeWithContentDescription("One-time code, hidden. 1 second left.").assertExists()
+        rule.onNodeWithContentDescription("2 8 7 0 8 2", substring = true).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Show one-time code").performClick()
+        assertEquals(1, codeToggles)
+        rule.onNodeWithContentDescription("One-time code, hidden. 1 second left.").performClick()
+        rule.onNodeWithContentDescription("Copy one-time code").performClick()
+        assertEquals(listOf("287082", "287082"), codes)
+    }
+
+    @Test
+    fun `shown codes offer Hide`() {
+        showCode(codeDetails(), codeRevealed = true)
+        rule.onNodeWithContentDescription("Hide one-time code").performClick()
+        assertEquals(1, codeToggles)
+    }
+
+    @Test
+    fun `the code row sits after the password and the key line comes last`() {
+        showCode(codeDetails(), codeRevealed = false)
+        fun top(node: androidx.compose.ui.test.SemanticsNodeInteraction) = node.fetchSemanticsNode().positionInRoot.y
+        val password = top(rule.onNodeWithText("Password"))
+        val code = top(rule.onNodeWithContentDescription("One-time code, hidden. 1 second left."))
+        val url = top(rule.onNodeWithText("URL"))
+        val key = top(rule.onNodeWithText("One-time code key"))
+        assertEquals(listOf(password, code, url, key), listOf(password, code, url, key).sorted())
+        assertTrue(password < code && code < url)
+    }
+
+    @Test
+    fun `the code row shows the code, the seconds left and the next code as one TalkBack node`() {
+        showCode(codeDetails())
+        // RFC 6238 at 59 s: 287082 (6 digits of 94287082); the next period's code is 359152.
+        rule.onNodeWithContentDescription("One-time code, 2 8 7 0 8 2. 1 second left. Next code, 3 5 9 1 5 2.").assertExists()
+        rule.onNodeWithText("One-time code key").assertExists()
+        rule.onNodeWithContentDescription("Copy one-time code").performClick()
+        assertEquals(listOf("287082"), codes)
+    }
+
+    @Test
+    fun `the code changes at the period boundary and the next code becomes the current one`() {
+        showCode(codeDetails())
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNodeWithContentDescription("One-time code, 3 5 9 1 5 2. 30 seconds left.", substring = true).assertExists()
+        rule.onNodeWithContentDescription("Copy one-time code").performClick()
+        assertEquals(listOf("359152"), codes)
+    }
+
+    @Test
+    fun `the set-up banner shows above the code row and dismisses`() {
+        var dismissed = 0
+        rule.setContent {
+            KashPassTheme {
+                val d = codeDetails()
+                EntrySheet(
+                    details = d, revealed = emptySet(), snackbar = SnackbarHostState(), onDismiss = {}, onToggleReveal = {},
+                    onCopy = { _, _, _ -> }, shown = asStored(d), now = now, zone = zone,
+                    codeSetUpBanner = true, onDismissCodeSetUp = { dismissed++ },
+                )
+            }
+        }
+        rule.onNodeWithText("Enter this code on the site to finish turning on two-step verification.").assertExists()
+        rule.onNodeWithContentDescription("Dismiss").performClick()
+        assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun `two different keys and manual time each add a line`() {
+        showCode(codeDetails(otherKeyDiffers = true), manualTime = true)
+        rule.onNodeWithText("This entry has two different keys. This code matches KeePass 2; some other apps show a different one.").assertExists()
+        rule.onNodeWithText("Codes depend on the phone's time, and automatic time is off.").assertExists()
+    }
+
+    @Test
+    fun `fields that give no code say why and show no code row`() {
+        val reasons = mapOf(
+            org.onekash.kashpass.vault.otp.NoCodeReason.INVALID_KEY to "No code: the key isn't valid.",
+            org.onekash.kashpass.vault.otp.NoCodeReason.UNSUPPORTED_SETTINGS to "No code: KashPass can't make codes with these settings.",
+            org.onekash.kashpass.vault.otp.NoCodeReason.HOTP to "No code: counter-based codes (HOTP) aren't supported.",
+            org.onekash.kashpass.vault.otp.NoCodeReason.STEAM to "No code: Steam codes aren't supported.",
+        )
+        var reason by androidx.compose.runtime.mutableStateOf(org.onekash.kashpass.vault.otp.NoCodeReason.INVALID_KEY)
+        rule.setContent {
+            KashPassTheme {
+                val d = details().copy(oneTimeCode = org.onekash.kashpass.vault.otp.OtpReading.NoCode(reason))
+                EntrySheet(details = d, revealed = emptySet(), snackbar = SnackbarHostState(), onDismiss = {}, onToggleReveal = {}, onCopy = { _, _, _ -> }, shown = asStored(d), now = now, zone = zone)
+            }
+        }
+        for ((r, text) in reasons) {
+            reason = r
+            rule.onNodeWithText(text).assertExists()
+            rule.onNodeWithContentDescription("Copy one-time code").assertDoesNotExist()
         }
     }
 

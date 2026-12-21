@@ -1,14 +1,20 @@
 package org.onekash.kashpass.vault.edit
 
 import org.onekash.kashpass.vault.doc.ProtectedText
+import org.onekash.kashpass.vault.otp.OtpChange
+import org.onekash.kashpass.vault.otp.OtpSpec
 
-/** The five standard fields of an entry as the editor holds them. */
+/**
+ * The five standard fields of an entry as the editor holds them, and what the edit does to its
+ * one-time code fields ([otp]; [EntryEdits.edit] says which fields).
+ */
 class EntryDraft(
     val title: String,
     val userName: String,
     val password: ProtectedText,
     val url: String,
     val notes: String,
+    val otp: OtpChange = OtpChange.Keep,
 ) {
     override fun toString() = "EntryDraft(****)"
 }
@@ -30,3 +36,11 @@ class Added(val document: org.onekash.kashpass.vault.doc.VaultDocument, val entr
 
 /** A group a new entry can go into. [label] is the path below the top level. */
 data class GroupChoice(val id: String, val label: String, val isTopLevel: Boolean)
+
+/**
+ * An entry's one-time code before an edit: [spec] is the code KashPass shows (null when the
+ * entry has none or its fields give none), [replaces] the older key fields with a value that a
+ * new key removes ([EntryEdits.edit]), and [hasKeyFields] true when any field that
+ * [OtpChange.Remove] deletes exists.
+ */
+class OtpCurrent(val spec: OtpSpec?, val replaces: List<String>, val hasKeyFields: Boolean)

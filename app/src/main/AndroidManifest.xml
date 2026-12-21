@@ -1,17 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Two permissions declared here, both install-time: HIDE_OVERLAY_WINDOWS lets MainActivity hide
-    other apps' overlay windows while it shows, and USE_BIOMETRIC lets biometric unlock show
-    Android's fingerprint or face prompt. AndroidX adds a third, its app-private
-    DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION. The vault file is reached through the system file
-    picker (Storage Access Framework), which needs none. A build check fails if the merged
-    manifest declares any other permission.
+    Three permissions declared here. Two are install-time: HIDE_OVERLAY_WINDOWS lets MainActivity
+    hide other apps' overlay windows while it shows, and USE_BIOMETRIC lets biometric unlock show
+    Android's fingerprint or face prompt. CAMERA is a runtime permission, asked for only when the
+    user taps Scan QR code to set up a one-time code; frames are decoded in memory and never
+    stored. AndroidX adds a fourth, its app-private DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION. The
+    vault file is reached through the system file picker (Storage Access Framework) and a QR image
+    through the Photo Picker, which need none. A build check fails if the merged manifest declares
+    any other permission.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- The camera is optional: without one, setup reads the code from an image or a typed key.
+         Declaring CAMERA alone would make Google Play require a camera and autofocus. -->
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.autofocus"
+        android:required="false" />
 
     <!-- Touch is optional, so Google Play also lists the app for devices without a touchscreen,
          such as Chromebooks. Without this line every app requires one by default. -->
@@ -88,6 +103,13 @@
                 android:name="androidx.lifecycle.ProcessLifecycleInitializer"
                 tools:node="remove" />
         </provider>
+
+        <!-- CameraX finds its configuration through this service; KashPassApp provides it
+             instead (CameraXConfig.Provider), so the app adds no component. -->
+        <service
+            android:name="androidx.camera.core.impl.MetadataHolderService"
+            tools:ignore="MissingClass,Instantiatable"
+            tools:node="remove" />
 
         <!-- Serves adb and benchmark tools only. AndroidX's ProfileInstallerInitializer installs
              the baseline profile at startup without it. -->

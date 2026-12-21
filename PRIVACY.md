@@ -56,12 +56,15 @@ and the clear removes whatever is on the clipboard, including text you copied in
 
 ## Permissions
 
-KashPass declares two permissions:
+KashPass declares three permissions:
 
 - Biometric, for optional fingerprint or face unlock.
 - Hide overlay windows, to stop other apps drawing over KashPass's screens.
+- Camera, asked for only when you tap Scan QR code to set up a one-time code. Camera frames are
+  read in memory to find the QR code and are never saved or sent. An image you choose instead is
+  read through Android's Photo Picker, which needs no permission, and is not kept.
 
-Neither is used to collect, transmit or share personal data.
+None is used to collect, transmit or share personal data.
 
 ## Security
 

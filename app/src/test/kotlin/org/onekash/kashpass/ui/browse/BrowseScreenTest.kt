@@ -1,5 +1,6 @@
 package org.onekash.kashpass.ui.browse
 
+import androidx.compose.ui.test.hasContentDescription
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
@@ -405,10 +406,17 @@ class BrowseScreenTest {
     }
 
     @Test
+    fun `rows of entries with a one-time code carry a marker`() {
+        show()
+        rule.onNode(hasText("Example Mail") and hasContentDescription("Has a one-time code")).assertExists()
+        rule.onNode(hasText("Router") and hasContentDescription("Has a one-time code")).assertDoesNotExist()
+    }
+
+    @Test
     fun `the sheet lists fields in order with protected values masked and no history`() {
         show()
         rule.onNodeWithText("Example Mail").performClick()
-        val labels = listOf("User name", "Password", "URL", "Account ID", "otp", "Notes")
+        val labels = listOf("User name", "Password", "URL", "Account ID", "Notes", "One-time code key")
         val tops = labels.map { rule.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y }
         assertEquals(tops.sorted(), tops)
         rule.onNodeWithText("https://mail.example.com").assertExists()

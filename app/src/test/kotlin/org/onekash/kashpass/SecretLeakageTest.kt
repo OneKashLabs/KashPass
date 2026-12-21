@@ -17,6 +17,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import androidx.lifecycle.ViewModelProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,11 +68,14 @@ class SecretLeakageTest {
         rule.onNode(hasSetTextAction()).performTextInput("Example")
         rule.onNodeWithText("Example Mail").performClick()
         rule.onNodeWithContentDescription("Show Password").performClick()
-        rule.onNodeWithContentDescription("Show otp").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Show One-time code key").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Copy Password").performClick()
         rule.onNodeWithContentDescription("Copy Account ID").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Copy Notes").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Copy one-time code").performScrollTo().performClick()
         rule.waitForIdle()
+        val code = rule.activity.getSystemService(android.content.ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString()
+        assertTrue(code, code.matches(Regex("[0-9]{6}")))
         // Edit: a new title, a generated password, a save the provider refuses (this test file
         // has no documents provider behind it), then close and confirm the discard.
         rule.onNodeWithContentDescription("Edit Example Mail").performClick()
@@ -90,7 +94,7 @@ class SecretLeakageTest {
 
         val logs = ShadowLog.getLogs().joinToString("\n") { "${it.tag} ${it.msg} ${it.throwable?.stackTraceToString().orEmpty()}" }
         val files = File(rule.activity.applicationInfo.dataDir).walk().filter { it.isFile }.toList()
-        val leaks = SECRETS.flatMap { secret ->
+        val leaks = (SECRETS + code).flatMap { secret ->
             val inLogs = if (logs.contains(secret)) listOf("logcat") else emptyList()
             inLogs + files.filter { it.readBytes().contains(secret) }.map { it.relativeTo(File(rule.activity.applicationInfo.dataDir)).path }
                 .map { "$it holds \"$secret\"" }

@@ -23,6 +23,7 @@ This policy covers the KashPass Android app and this repository. KashPass handle
 - the vault password and key file; with biometric unlock on, the password's hash, encrypted under an Android Keystore key that needs a Class 3 biometric for each use
 - vault files, read and written only through the storage app you pick, and encrypted backup copies in app-private storage
 - copied values, marked sensitive and cleared from the clipboard after 30 seconds
+- one-time code keys, stored in the vault like other protected fields, and camera frames or images read in memory to set one up
 
 KashPass has no internet permission.
 

@@ -30,6 +30,9 @@ object Fixtures {
      */
     const val PLUGIN_DATA = "keepass2-plugin-data.kdbx"
 
+    /** One entry per one-time code field case, titled by the case; no sample content. */
+    const val TOTP = "keepass2-totp.kdbx"
+
     /** Every KDBX 4 fixture. */
     val kdbx4: List<Fixture> = listOf(
         Fixture("keepass2-default-aeskdf.kdbx"),
@@ -53,6 +56,7 @@ object Fixtures {
         Fixture("keepass2-keyfile-only-hex64.kdbx", CredentialMode.KEY_FILE_ONLY, "keepass2-keyfile-hex64.key"),
         Fixture("keepass2-keyfile-only-other.kdbx", CredentialMode.KEY_FILE_ONLY, "keepass2-keyfile-other.key"),
         Fixture(PLUGIN_DATA),
+        Fixture(TOTP, sampleContent = false),
     )
 
     /** The KDBX 4 fixtures whose KDF settings `KdfPolicy` accepts, which therefore open. */

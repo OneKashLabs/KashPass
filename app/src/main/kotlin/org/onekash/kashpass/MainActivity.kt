@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
                         onPickerOpened = graph.locker::onPickerOpened,
                         onPickerClosed = graph.locker::onPickerClosed,
                     )
-                    editing != null -> EditorRoute(editor)
+                    editing != null -> EditorRoute(editor, onPickerOpened = graph.locker::onPickerOpened, onPickerClosed = graph.locker::onPickerClosed)
                     else -> Box(Modifier.fillMaxSize()) {
                         BrowseRoute(
                             sessions = graph.sessions,
@@ -250,6 +250,7 @@ class MainActivity : ComponentActivity() {
                             fileName = fileName,
                             onSaveAsNewFile = saveAsNewFile,
                             saveAsNewReplaces = { savedCopyReplaces(graph.sessions.current.value, graph.files) },
+                            codeSetUp = editor.codeSetUp,
                         )
                         // Settings slides in from the trailing edge and reverses on back. The
                         // offset flips in RTL.

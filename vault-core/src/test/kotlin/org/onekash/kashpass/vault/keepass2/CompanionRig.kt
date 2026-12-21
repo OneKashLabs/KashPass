@@ -19,6 +19,8 @@ import org.onekash.kashpass.vault.fixtures.TestFiles
 import org.onekash.kashpass.vault.fixtures.VaultFile
 import org.onekash.kashpass.vault.open.OpenResult
 import org.onekash.kashpass.vault.open.VaultOpener
+import org.onekash.kashpass.vault.otp.OtpChange
+import org.onekash.kashpass.vault.otp.OtpInput
 import org.onekash.kashpass.vault.save.SafeSaver
 import org.onekash.kashpass.vault.save.SaveResult
 import org.onekash.kashpass.vault.testing.FakeBackupStore
@@ -109,6 +111,22 @@ internal object CompanionRig {
         }
         is CompanionOp.Delete -> EntryDelete.delete(document, id(op.entry), now)?.document ?: fail("$what: no entry ${op.entry}")
         is CompanionOp.DeleteCustomData -> throw IllegalArgumentException("KashPass offers no custom data editing: $op")
+        is CompanionOp.SetOtp -> {
+            val input = OtpInput.parse(op.link) as? OtpInput.Valid ?: fail("$what: not a usable link: ${op.link}")
+            otpEdit(document, op.entry, OtpChange.Set(input.setup), now, what)
+        }
+        is CompanionOp.RemoveOtp -> otpEdit(document, op.entry, OtpChange.Remove, now, what)
+    }
+
+    // The editor's save with only the one-time code changed.
+    private fun otpEdit(document: VaultDocument, entry: String, change: OtpChange, now: Instant, what: String): VaultDocument {
+        val id = id(entry)
+        val d = EntryEdits.draftOf(document, id) ?: fail("$what: no entry $entry")
+        return when (val r = EntryEdits.edit(document, id, EntryDraft(d.title, d.userName, d.password, d.url, d.notes, change), now)) {
+            is EditResult.Changed -> r.document
+            EditResult.Unchanged -> document
+            else -> fail("$what $change: $r")
+        }
     }
 
     // The index id of the entry or group KeePass 2's XML names by [base64] UUID.

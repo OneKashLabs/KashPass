@@ -101,6 +101,29 @@
     <string name="field_password">Password</string>
     <string name="field_url">URL</string>
     <string name="field_notes">Notes</string>
+    <string name="field_otp_key">One-time code key</string>
+    <string name="otp_label">One-time code</string>
+    <string name="otp_next">Next %1$s</string>
+    <string name="otp_copy">Copy one-time code</string>
+    <string name="otp_copied">One-time code copied. Clears in 30 s.</string>
+    <string name="otp_copy_failed">Couldn\'t copy the one-time code.</string>
+    <plurals name="otp_spoken">
+        <item quantity="one">One-time code, %1$s. %2$d second left. Next code, %3$s.</item>
+        <item quantity="other">One-time code, %1$s. %2$d seconds left. Next code, %3$s.</item>
+    </plurals>
+    <plurals name="otp_spoken_hidden">
+        <item quantity="one">One-time code, hidden. %1$d second left.</item>
+        <item quantity="other">One-time code, hidden. %1$d seconds left.</item>
+    </plurals>
+    <string name="otp_show_codes">Show one-time code</string>
+    <string name="otp_hide_codes">Hide one-time code</string>
+    <string name="otp_has_code">Has a one-time code</string>
+    <string name="otp_invalid_key">No code: the key isn\'t valid.</string>
+    <string name="otp_unsupported_settings">No code: KashPass can\'t make codes with these settings.</string>
+    <string name="otp_hotp">No code: counter-based codes (HOTP) aren\'t supported.</string>
+    <string name="otp_steam">No code: Steam codes aren\'t supported.</string>
+    <string name="otp_two_keys">This entry has two different keys. This code matches KeePass 2; some other apps show a different one.</string>
+    <string name="otp_manual_time">Codes depend on the phone\'s time, and automatic time is off.</string>
     <string name="browse_match_tag">Tag</string>
     <string name="browse_match_field">Field</string>
     <string name="browse_match_prefix">"%1$s · "</string>
@@ -133,6 +156,57 @@
     <string name="editor_symbols">Include symbols</string>
     <string name="editor_group">Group</string>
     <string name="editor_group_top_level">Top level</string>
+    <string name="otp_section">Two-step verification (TOTP)</string>
+    <string name="otp_scan">Scan QR code</string>
+    <string name="otp_choose_image">Choose image</string>
+    <string name="otp_enter_key">Enter key</string>
+    <string name="otp_key_label">Setup key or link</string>
+    <string name="otp_key_supporting">On the site\'s setup page, often under \"Can\'t scan the code?\"</string>
+    <string name="otp_link_for">For %1$s</string>
+    <string name="otp_link_for_both">For %1$s · %2$s</string>
+    <string name="otp_show_key">Show key</string>
+    <string name="otp_hide_key">Hide key</string>
+    <string name="otp_valid">Valid key · %1$d digits · every %2$d s · %3$s</string>
+    <string name="otp_save_first">Save first. Then enter a code from this entry on the site.</string>
+    <plurals name="otp_replaces">
+        <item quantity="one">Replaces the %1$s field. Some other apps use that field instead.</item>
+        <item quantity="other">Replaces the %1$s fields. Some other apps use those fields instead.</item>
+    </plurals>
+    <string name="otp_current">One-time code · %1$d digits · every %2$d s</string>
+    <string name="otp_replace">Replace</string>
+    <string name="otp_replaces_current">Replaces the current key when you save.</string>
+    <string name="otp_removed">Removed when you save.</string>
+    <string name="otp_undo">Undo</string>
+    <string name="otp_other_settings">Other settings</string>
+    <string name="otp_digits">Digits</string>
+    <string name="otp_period">Period in seconds</string>
+    <string name="otp_algorithm">Algorithm</string>
+    <string name="otp_period_error">Enter 1 to 86400 seconds.</string>
+    <string name="otp_period_needed">Set a period of 1 to 86400 seconds in Other settings.</string>
+    <string name="otp_bad_character">Setup keys use A to Z and 2 to 7. \"%1$s\" isn\'t one.</string>
+    <string name="otp_bad_character_likely">Setup keys use A to Z and 2 to 7. \"%1$s\" isn\'t one; did you mean %2$s?</string>
+    <string name="otp_or">%1$s or %2$s</string>
+    <string name="otp_empty_key">The link has no key.</string>
+    <string name="otp_sha1" translatable="false">SHA-1</string>
+    <string name="otp_sha256" translatable="false">SHA-256</string>
+    <string name="otp_sha512" translatable="false">SHA-512</string>
+    <string name="otp_too_short">The key is too short.</string>
+    <string name="otp_not_a_link">This isn\'t a one-time code setup link.</string>
+    <string name="otp_link_hotp">Counter-based codes (HOTP) aren\'t supported.</string>
+    <string name="otp_link_steam">Steam codes aren\'t supported.</string>
+    <string name="otp_link_settings">This link uses settings KashPass can\'t make codes with.</string>
+    <string name="otp_camera_off">Camera access is off. Choose an image or enter the key instead.</string>
+    <string name="otp_camera_failed">The camera couldn\'t start. Choose an image or enter the key instead.</string>
+    <string name="otp_qr_not_setup">This QR code isn\'t a one-time code setup link.</string>
+    <string name="otp_no_qr">No QR code found in this image.</string>
+    <string name="otp_unreadable_image">KashPass can\'t read this image.</string>
+    <string name="otp_scan_title">Scan the site\'s QR code</string>
+    <string name="otp_scan_hint">Point the camera at the QR code on the site\'s setup page.</string>
+    <string name="otp_choose_image_instead">Choose image instead</string>
+    <string name="otp_scan_close">Close scanner</string>
+    <string name="otp_flashlight_on">Turn on flashlight</string>
+    <string name="otp_flashlight_off">Turn off flashlight</string>
+    <string name="otp_setup_banner">Enter this code on the site to finish turning on two-step verification.</string>
     <string name="browse_edit">Edit %1$s</string>
     <string name="browse_add">Add entry</string>
     <string name="notice_updated">Updated to the latest version of the file.</string>

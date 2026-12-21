@@ -51,8 +51,9 @@ Without Android's internet permission, the app can't open a network connection. 
 analytics, ads or crash reporting. Your storage app syncs the file, and a link you open from an
 entry goes to your browser.
 
-Its two permissions, granted at install, are biometric unlock and hiding other apps' overlays.
-`aapt2 dump permissions` also lists `org.onekash.kashpass.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`,
+Two permissions are granted at install: biometric unlock and hiding other apps' overlays. The
+camera permission is asked for only when you tap Scan QR code to set up a one-time code; frames are
+read in memory and never saved. `aapt2 dump permissions` also lists `org.onekash.kashpass.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`,
 which AndroidX defines so that only KashPass can send to its own receivers.
 
 ## Checked saves
@@ -79,17 +80,18 @@ Edits follow KeePass 2's rules: the old version goes to the entry's history, and
 goes to the recycle bin when the vault has one. Everything you don't edit is kept, attachments and
 custom data included.
 
-Before each release that changes the vault code, KeePass 2's own library opens every file KashPass
-saves in the tests, after each kind of edit, and must read the same content, apart from two
-[known differences](docs/SECURITY_DESIGN.md#tests-against-keepass-2). Older KeePass 2 releases from
-2.48 open them too. Releases before 2.48 drop KDBX 4.1 data such as group tags, and releases before 2.47 refuse
-Argon2id and XML 2.0 key files. Before each release, KeePass 2 on a Windows PC opens KashPass's
-saves, adds an entry and saves them, and KashPass must open the results.
+Before each release that changes the vault code, the tests save a file after each kind of edit and
+open it with KeePass 2's own library, which must read the same content, apart from two
+[known differences](docs/SECURITY_DESIGN.md#tests-against-keepass-2). KeePass 2.48 and later open
+these files. Releases before 2.48 drop KDBX 4.1 data such as group tags, and releases before 2.47
+refuse Argon2id and XML 2.0 key files. Before each release, KeePass 2 on a Windows PC opens
+KashPass's saves, adds an entry and saves them, and KashPass must open the results.
 
 ## Its own KDBX and crypto code
 
-KashPass reads and writes KDBX with its own code and no third-party library; only AES, SHA-256,
-SHA-512, compression and random numbers come from Android.
+KashPass reads and writes KDBX with its own code and no third-party library; only AES, SHA-1 (for
+one-time codes), SHA-256, SHA-512, compression and random numbers come from Android. QR codes are
+decoded by ZXing, which has no dependencies.
 [How KashPass is built and tested](docs/SECURITY_DESIGN.md) explains why and lists each primitive with its test vectors.
 
 ## What it does
@@ -103,6 +105,12 @@ SHA-512, compression and random numbers come from Android.
   has stopped KashPass by then, as soon as it runs again. If KashPass is in the background then,
   the clear removes whatever the clipboard holds, including text from another app.
 - Adds, edits and deletes entries.
+- Shows one-time codes (TOTP) from KeePass 2's TimeOtp fields or an `otpauth://` link in the
+  `otp` field, with the next code under it. Codes stay hidden until you tap the eye; copy works
+  while they are hidden.
+- Sets up a one-time code from the site's QR code (camera or image) or a typed key, in the fields
+  KeePass 2 reads. With the key and the password in one vault, one unlock gives both factors; to
+  keep them apart, store the keys in a second vault or an authenticator app.
 - Unlocks with a fingerprint or face once you turn it on (Class 3 biometrics only).
 - Locks when the screen turns off, one minute after you leave, or on Lock.
 
@@ -116,8 +124,8 @@ SHA-512, compression and random numbers come from Android.
 
 ## What it doesn't do
 
-No autofill, sync servers, vault creation, KDBX 3, opening attachments or TOTP codes, to keep the
-code that handles your vault small. Create vaults in [KeePass 2](https://keepass.info/).
+No autofill, sync servers, vault creation, KDBX 3, opening attachments, or counter-based (HOTP) and
+Steam codes, to keep the code that handles your vault small. Create vaults in [KeePass 2](https://keepass.info/).
 
 ## Security
 

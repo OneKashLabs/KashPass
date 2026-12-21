@@ -19,9 +19,10 @@ import org.onekash.kashpass.vault.testing.KotlinSourceText
  * shared `ui.theme`, `ui.format`, `ui.input` and `ui.components`, but never the root; `lock`
  * uses `session`; `session` and `platform` use only vault-core. Inside vault-core: `open` over
  * `header`, `policy`, `storage`, `index`, `doc` and `backup`; `save` over `header`, `policy`,
- * `storage`, `doc` and `backup`; `index` and `edit` over `doc` (`edit` also `xml`); `doc` over
- * `xml`; `xml`, `backup`, `generate` and the container `kdbx` (JDK only) stand alone, and only
- * `doc` may use `kdbx`. The exact table is [allowed]. No package reaches itself
+ * `storage`, `doc` and `backup`; `index` and `edit` over `doc` and `otp` (`edit` also `xml`); `otp`
+ * over `doc`; `doc` over `xml`; `xml`, `backup`, `generate` and the container `kdbx` (JDK only)
+ * stand alone, and only `doc` may use `kdbx`. The exact table is [allowed]. No package reaches
+ * itself
  * through its uses. The container package has its own forbidden tokens ([containerForbidden]).
  *
  * A forbidden token is allowed on a line only when the line before it says `// allowed: <reason>`.
@@ -53,13 +54,14 @@ class ArchitectureRulesTest {
         "session" to { t -> t.startsWith("vault.") && t != "vault.xml" },
         "platform" to { t -> t.startsWith("vault.") && t != "vault.xml" },
         "vault.open" to { t -> t in setOf("vault.header", "vault.policy", "vault.storage", "vault.index", "vault.doc", "vault.backup") },
-        "vault.index" to { t -> t == "vault.doc" },
+        "vault.index" to { t -> t == "vault.doc" || t == "vault.otp" },
+        "vault.otp" to { t -> t == "vault.doc" },
         "vault.policy" to { t -> t == "vault.header" },
         "vault.storage" to { t -> t == "vault.header" },
         "vault.header" to { _ -> false },
         "vault.xml" to { _ -> false },
         "vault.generate" to { _ -> false },
-        "vault.edit" to { t -> t == "vault.doc" || t == "vault.xml" },
+        "vault.edit" to { t -> t == "vault.doc" || t == "vault.xml" || t == "vault.otp" },
         "vault.backup" to { _ -> false },
         "vault.save" to { t -> t in setOf("vault.header", "vault.policy", "vault.storage", "vault.doc", "vault.backup") },
         "vault.doc" to { t -> t in setOf("vault.xml", "vault.header", "vault.policy", "vault.kdbx") },

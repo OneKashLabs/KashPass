@@ -8,6 +8,7 @@ import java.time.Instant
  * [title] is null for an entry without a title; the app shows its own "(untitled)" label.
  * [groupName] is the entry's direct group, null for entries in the root group.
  * [expiry] follows [EntryDetails.expiry], so the list can mark expired entries.
+ * [hasCode] is true when the entry's one-time code fields give a code ([EntryDetails.oneTimeCode]).
  */
 data class EntryRow(
     val id: String,
@@ -16,6 +17,7 @@ data class EntryRow(
     val groupName: String?,
     val inRecycleBin: Boolean,
     val expiry: Instant? = null,
+    val hasCode: Boolean = false,
 )
 
 /** A filter chip above the list. */

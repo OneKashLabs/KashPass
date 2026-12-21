@@ -22,6 +22,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.onekash.kashpass.vault.otp.OtpInput
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import org.junit.runner.RunWith
 import org.onekash.kashpass.session.SaveCoordinator
 import org.onekash.kashpass.session.SessionHolder
@@ -49,6 +51,7 @@ class EditorViewModelTest {
     private val now = Instant.parse("2026-10-20T12:00:00Z")
     private lateinit var unlocked: Unlocked
     private lateinit var vm: EditorViewModel
+    private lateinit var coordinator: SaveCoordinator
 
     @Before
     fun setUp() {
@@ -56,7 +59,7 @@ class EditorViewModelTest {
         val opened = runBlocking { TestVaults.unlock(TestVaults.browserVault(aesRounds = 1_000UL)) }
         unlocked = Unlocked(TestVaults.LOCATION, opened.session, opened.kdf, false)
         sessions.set(unlocked)
-        val coordinator = SaveCoordinator(sessions, saver, opener, CoroutineScope(SupervisorJob() + dispatcher), compute = dispatcher)
+        coordinator = SaveCoordinator(sessions, saver, opener, CoroutineScope(SupervisorJob() + dispatcher), compute = dispatcher)
         vm = EditorViewModel(sessions, coordinator, { now }, dispatcher)
     }
 
@@ -416,6 +419,501 @@ class EditorViewModelTest {
         assertNull(vm.state.value)
         assertEquals("", vm.password.text.toString())
         assertTrue(saver.calls.isEmpty())
+    }
+
+    // The one-time code of [title]'s entry as the session's index reads it.
+    private fun codeOf(title: String) = sessions.current.value!!.session.index.details(id(title))!!.oneTimeCode
+
+    private fun typeKey(text: String) {
+        vm.otpKey.setTextAndPlaceCursorAtEnd(text)
+        vm.otpKeyChanged()
+    }
+
+    @Test
+    fun `an entry with an otp link shows its code's settings and the field a new key replaces`() = runTest(dispatcher) {
+        vm.startEdit(id("Example Mail"))
+        advanceUntilIdle()
+        val otp = vm.state.value!!.otp
+        assertEquals(OtpSummary(6, 30), otp.current)
+        assertEquals(listOf("otp"), otp.replaces)
+        assertTrue(otp.hasKeyFields)
+        assertFalse(otp.keyOpen)
+    }
+
+    @Test
+    fun `a typed key is checked as it changes, and Save writes it and reports the set-up entry`() = runTest(dispatcher) {
+        val setUps = mutableListOf<String>()
+        backgroundScope.launch { vm.codeSetUp.collect { setUps += it } }
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("jbsw y3dp ehpk 3pxp")
+        assertTrue(vm.state.value!!.otp.keyValid)
+        vm.setOtpDigits(8)
+        vm.save()
+        advanceUntilIdle()
+        runCurrent()
+        assertNull(vm.state.value)
+        assertEquals(listOf(id("Router")), setUps)
+        val code = codeOf("Router") as org.onekash.kashpass.vault.otp.OtpReading.Code
+        assertEquals("TimeOtp-Secret-Base32", code.keyField)
+        assertEquals("JBSWY3DPEHPK3PXP", code.keyText.reveal())
+        assertEquals(8, code.spec.digits)
+        assertEquals("", vm.otpKey.text.toString())
+    }
+
+    @Test
+    fun `an invalid key names the character and blocks Save, and a blank one changes nothing`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("J")
+        assertEquals(OtpInput.Problem.TOO_SHORT, vm.state.value!!.otp.keyProblem!!.problem)
+        typeKey("JBSW0")
+        val problem = vm.state.value!!.otp.keyProblem!!
+        assertEquals(OtpInput.Problem.BAD_CHARACTER, problem.problem)
+        assertEquals('0', problem.character)
+        assertEquals(listOf('O'), problem.likely)
+        assertTrue(vm.state.value!!.otp.blocksSave)
+        vm.save()
+        advanceUntilIdle()
+        assertTrue(saver.calls.isEmpty())
+        typeKey("otpauth://totp/x?secret=")
+        assertEquals(OtpInput.Problem.EMPTY_KEY, vm.state.value!!.otp.keyProblem!!.problem)
+        typeKey("otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=1")
+        assertEquals(OtpInput.Problem.HOTP, vm.state.value!!.otp.keyProblem!!.problem)
+        typeKey("  ")
+        assertFalse(vm.state.value!!.otp.blocksSave)
+        assertFalse(vm.state.value!!.otp.changes)
+        vm.save()
+        advanceUntilIdle()
+        assertNull(vm.state.value)
+        assertTrue("nothing changed, so nothing is saved", saver.calls.isEmpty())
+    }
+
+    @Test
+    fun `a period outside 1 to 86400 seconds blocks Save`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("JBSWY3DPEHPK3PXP")
+        vm.setOtpPeriod("0")
+        assertTrue(vm.state.value!!.otp.blocksSave)
+        vm.setOtpPeriod("90000")
+        assertTrue(vm.state.value!!.otp.blocksSave)
+        vm.setOtpPeriod("60")
+        assertFalse(vm.state.value!!.otp.blocksSave)
+    }
+
+    @Test
+    fun `a link sets the settings and fills only an empty title and user name`() = runTest(dispatcher) {
+        vm.startAdd(null)
+        advanceUntilIdle()
+        vm.setUserName("kept")
+        vm.openOtpKey()
+        typeKey("otpauth://totp/Site:me%40site.test?secret=JBSWY3DPEHPK3PXP&issuer=Site&digits=7&period=45&algorithm=SHA256")
+        val s = vm.state.value!!
+        assertEquals("Site", s.title)
+        assertEquals("kept", s.userName)
+        assertEquals(7, s.otp.digits)
+        assertEquals("45", s.otp.period)
+        assertEquals(org.onekash.kashpass.vault.otp.OtpAlgorithm.SHA256, s.otp.algorithm)
+    }
+
+    @Test
+    fun `switching off and Undo, and a saved removal deletes every key field without a set-up report`() = runTest(dispatcher) {
+        val setUps = mutableListOf<String>()
+        backgroundScope.launch { vm.codeSetUp.collect { setUps += it } }
+        vm.startEdit(id("Example Mail"))
+        advanceUntilIdle()
+        vm.setOtpOn(false)
+        assertTrue(vm.state.value!!.otp.removed)
+        vm.setOtpOn(true)
+        assertFalse(vm.state.value!!.otp.removed)
+        vm.requestClose()
+        assertNull("nothing changed after Undo", vm.state.value)
+        vm.startEdit(id("Example Mail"))
+        advanceUntilIdle()
+        vm.setOtpOn(false)
+        vm.requestClose()
+        assertTrue("a removal counts as a change", vm.state.value!!.discardConfirm)
+        vm.save()
+        advanceUntilIdle()
+        runCurrent()
+        assertNull(codeOf("Example Mail"))
+        assertTrue(sessions.current.value!!.session.index.details(id("Example Mail"))!!.fields.none { it.name == "otp" })
+        assertEquals(emptyList<String>(), setUps)
+    }
+
+    @Test
+    fun `a Retry that succeeds after a refused save reports the set-up entry`() = runTest(dispatcher) {
+        val setUps = mutableListOf<String>()
+        backgroundScope.launch { vm.codeSetUp.collect { setUps += it } }
+        saver.result = { vault, prepared -> SaveResult.NotReachable(vault, prepared) }
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("JBSWY3DPEHPK3PXP")
+        vm.save()
+        advanceUntilIdle()
+        assertTrue(vm.state.value!!.problem != null)
+        assertEquals(emptyList<String>(), setUps)
+        saver.result = { vault, _ -> SaveResult.Saved(vault.withBaseline(org.onekash.kashpass.vault.doc.OpenedVault.Baseline.Known("0".repeat(64)))) }
+        coordinator.retry()
+        advanceUntilIdle()
+        runCurrent()
+        assertNull(vm.state.value)
+        assertEquals(listOf(id("Router")), setUps)
+    }
+
+    @Test
+    fun `Save as copy after a refused save reports no set-up`() = runTest(dispatcher) {
+        val setUps = mutableListOf<String>()
+        backgroundScope.launch { vm.codeSetUp.collect { setUps += it } }
+        saver.result = { vault, prepared -> SaveResult.Conflict(vault, prepared) }
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("JBSWY3DPEHPK3PXP")
+        vm.save()
+        advanceUntilIdle()
+        assertTrue(vm.state.value!!.problem != null)
+        assertEquals(org.onekash.kashpass.vault.save.CopyResult.Saved("copy.kdbx"), coordinator.saveCopy("content://fake/copy"))
+        vm.close()
+        advanceUntilIdle()
+        runCurrent()
+        assertEquals(emptyList<String>(), setUps)
+    }
+
+    @Test
+    fun `the switch is off for an entry without a code and on for one with a code`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        assertFalse(vm.state.value!!.otp.switchOn)
+        vm.setOtpOn(true)
+        assertTrue(vm.state.value!!.otp.switchOn)
+        assertTrue(vm.state.value!!.otp.setupOpen)
+        vm.close()
+        vm.startEdit(id("Example Mail"))
+        advanceUntilIdle()
+        assertTrue(vm.state.value!!.otp.switchOn)
+        vm.setOtpOn(false)
+        assertTrue(vm.state.value!!.otp.removed)
+        assertFalse(vm.state.value!!.otp.switchOn)
+        vm.setOtpOn(true)
+        assertFalse(vm.state.value!!.otp.removed)
+        assertTrue(vm.state.value!!.otp.switchOn)
+    }
+
+    @Test
+    fun `switching off a key not yet saved drops it, its link fields and settings, and Save leaves the code alone`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.setOtpOn(true)
+        vm.openOtpKey()
+        typeKey("otpauth://totp/GitHub:me%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&digits=8")
+        vm.toggleOtpSettings()
+        assertEquals(8, vm.state.value!!.otp.digits)
+        vm.setOtpOn(false)
+        val otp = vm.state.value!!.otp
+        assertEquals("", vm.otpKey.text.toString())
+        assertFalse(otp.switchOn)
+        assertFalse(otp.keyOpen)
+        assertFalse(otp.keyValid)
+        assertFalse(otp.settingsOpen)
+        assertNull(otp.linkIssuer)
+        assertNull(otp.linkAccount)
+        assertEquals(6, otp.digits)
+        assertEquals("30", otp.period)
+        assertFalse(otp.changes)
+        // The same link again after off and on applies its settings again.
+        vm.setOtpOn(true)
+        vm.openOtpKey()
+        typeKey("otpauth://totp/GitHub:me%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&digits=8")
+        assertEquals(8, vm.state.value!!.otp.digits)
+        vm.setOtpOn(false)
+        vm.save()
+        advanceUntilIdle()
+        runCurrent()
+        assertNull(codeOf("Router"))
+    }
+
+    @Test
+    fun `a link's issuer and account are kept for display, without bidi controls, and a typed key has none`() = runTest(dispatcher) {
+        vm.startAdd(null)
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("otpauth://totp/GitHub:me%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub")
+        assertEquals("GitHub", vm.state.value!!.otp.linkIssuer)
+        assertEquals("me@example.com", vm.state.value!!.otp.linkAccount)
+        typeKey("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&issuer=Git%E2%80%AEbuH")
+        assertEquals("GitbuH", vm.state.value!!.otp.linkIssuer)
+        typeKey("JBSWY3DPEHPK3PXP")
+        assertNull(vm.state.value!!.otp.linkIssuer)
+        assertNull(vm.state.value!!.otp.linkAccount)
+    }
+
+    @Test
+    fun `reading the same link again keeps the settings the user changed`() = runTest(dispatcher) {
+        vm.startAdd(null)
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("otpauth://totp/Site:me?secret=JBSWY3DPEHPK3PXP&digits=8")
+        vm.setOtpDigits(6)
+        vm.setTitle("")
+        vm.otpKeyChanged()
+        assertEquals(6, vm.state.value!!.otp.digits)
+        assertEquals("", vm.state.value!!.title)
+    }
+
+    @Test
+    fun `Replace with the same key and settings reports no set-up`() = runTest(dispatcher) {
+        val setUps = mutableListOf<String>()
+        backgroundScope.launch { vm.codeSetUp.collect { setUps += it } }
+        val router = id("Router")
+        vm.startEdit(router)
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("JBSWY3DPEHPK3PXP")
+        vm.save()
+        advanceUntilIdle()
+        runCurrent()
+        assertEquals(listOf(router), setUps)
+        vm.startEdit(router)
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("JBSWY3DPEHPK3PXP")
+        vm.setTitle("Router 2")
+        vm.save()
+        advanceUntilIdle()
+        runCurrent()
+        assertEquals(listOf(router), setUps)
+        assertEquals("Router 2", sessions.current.value!!.session.index.details(router)!!.title)
+    }
+
+    @Test
+    fun `closing or a lock wipes the key field, and the state never shows the key`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("JBSWY3DPEHPK3PXP")
+        assertFalse(vm.state.value.toString().contains("JBSW"))
+        assertFalse(vm.state.value!!.otp.toString().contains("JBSW"))
+        vm.close()
+        assertEquals("", vm.otpKey.text.toString())
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("JBSWY3DPEHPK3PXP")
+        sessions.lock()
+        advanceUntilIdle()
+        assertEquals("", vm.otpKey.text.toString())
+    }
+
+    @Test
+    fun `a scanned setup link closes the scanner and fills the key, and other codes keep it scanning`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.startScan()
+        val generation = vm.scanGeneration
+        assertFalse(vm.onScanned("https://example.test/not-a-setup", generation))
+        assertEquals(ScanProblem.NOT_A_SETUP_LINK, vm.state.value!!.otp.scanProblem)
+        assertTrue(vm.state.value!!.otp.scanning)
+        assertTrue(vm.onScanned("otpauth://totp/Site:me?secret=JBSWY3DPEHPK3PXP&period=60", generation))
+        val otp = vm.state.value!!.otp
+        assertFalse(otp.scanning)
+        assertTrue(otp.keyOpen)
+        assertTrue(otp.keyValid)
+        assertEquals("60", otp.period)
+        assertEquals("otpauth://totp/Site:me?secret=JBSWY3DPEHPK3PXP&period=60", vm.otpKey.text.toString())
+    }
+
+    @Test
+    fun `a scan or image result after the edit closed or the vault locked is dropped`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.startScan()
+        val generation = vm.scanGeneration
+        vm.imagePickStarted()
+        vm.close()
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.startScan()
+        assertFalse(vm.onScanned("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP", generation))
+        vm.readImage { org.onekash.kashpass.platform.ImageScan.Found("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP") }
+        advanceUntilIdle()
+        assertEquals("", vm.otpKey.text.toString())
+        vm.imagePickStarted()
+        sessions.lock()
+        advanceUntilIdle()
+        vm.readImage { org.onekash.kashpass.platform.ImageScan.Found("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP") }
+        advanceUntilIdle()
+        assertNull(vm.state.value)
+        assertEquals("", vm.otpKey.text.toString())
+    }
+
+    @Test
+    fun `an image that fails to read says it can't be read`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.imagePickStarted()
+        vm.readImage { throw IllegalStateException("provider") }
+        advanceUntilIdle()
+        assertEquals(ScanProblem.UNREADABLE_IMAGE, vm.state.value!!.otp.scanProblem)
+    }
+
+    @Test
+    fun `a key typed while an image is read stays`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        val decoded = kotlinx.coroutines.CompletableDeferred<org.onekash.kashpass.platform.ImageScan>()
+        vm.imagePickStarted()
+        vm.readImage { decoded.await() }
+        runCurrent()
+        vm.openOtpKey()
+        typeKey("GEZDGNBVGY3TQOJQ")
+        decoded.complete(org.onekash.kashpass.platform.ImageScan.Found("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=8"))
+        advanceUntilIdle()
+        assertEquals("GEZDGNBVGY3TQOJQ", vm.otpKey.text.toString())
+        assertEquals(6, vm.state.value!!.otp.digits)
+    }
+
+    @Test
+    fun `scanning a counter-based, Steam or unsupported link keeps the scanner open and says why`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.startScan()
+        val generation = vm.scanGeneration
+        val cases = listOf(
+            "otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=1" to ScanProblem.HOTP_LINK,
+            "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&encoder=steam" to ScanProblem.STEAM_LINK,
+            "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=MD5" to ScanProblem.LINK_SETTINGS,
+            "otpauth://foo/x?secret=JBSWY3DPEHPK3PXP" to ScanProblem.NOT_A_SETUP_LINK,
+        )
+        for ((text, problem) in cases) {
+            assertFalse(text, vm.onScanned(text, generation))
+            assertEquals(text, problem, vm.state.value!!.otp.scanProblem)
+            assertTrue(vm.state.value!!.otp.scanning)
+        }
+        assertEquals("", vm.otpKey.text.toString())
+    }
+
+    @Test
+    fun `a key typed in the open field while an image is read stays, and so does the scanner`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.openOtpKey()
+        val first = kotlinx.coroutines.CompletableDeferred<org.onekash.kashpass.platform.ImageScan>()
+        vm.imagePickStarted()
+        vm.readImage { first.await() }
+        runCurrent()
+        typeKey("GEZDGNBVGY3TQOJQ")
+        first.complete(org.onekash.kashpass.platform.ImageScan.Found("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP"))
+        advanceUntilIdle()
+        assertEquals("GEZDGNBVGY3TQOJQ", vm.otpKey.text.toString())
+
+        val second = kotlinx.coroutines.CompletableDeferred<org.onekash.kashpass.platform.ImageScan>()
+        vm.imagePickStarted()
+        vm.readImage { second.await() }
+        runCurrent()
+        vm.startScan()
+        second.complete(org.onekash.kashpass.platform.ImageScan.Found("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP"))
+        advanceUntilIdle()
+        assertTrue(vm.state.value!!.otp.scanning)
+        assertEquals("GEZDGNBVGY3TQOJQ", vm.otpKey.text.toString())
+    }
+
+    @Test
+    fun `an image with a counter-based link keeps the typed key and says why`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.imagePickStarted()
+        vm.readImage { org.onekash.kashpass.platform.ImageScan.Found("otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=1") }
+        advanceUntilIdle()
+        assertEquals(ScanProblem.HOTP_LINK, vm.state.value!!.otp.scanProblem)
+        assertEquals("", vm.otpKey.text.toString())
+    }
+
+    @Test
+    fun `an image still being read when the switch goes off is dropped`() = runTest(dispatcher) {
+        vm.startEdit(id("Example Mail"))
+        advanceUntilIdle()
+        val decoded = kotlinx.coroutines.CompletableDeferred<org.onekash.kashpass.platform.ImageScan>()
+        vm.imagePickStarted()
+        vm.readImage { decoded.await() }
+        runCurrent()
+        vm.setOtpOn(false)
+        decoded.complete(org.onekash.kashpass.platform.ImageScan.Found("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP"))
+        advanceUntilIdle()
+        val otp = vm.state.value!!.otp
+        assertTrue(otp.removed)
+        assertFalse(otp.keyOpen)
+        assertEquals("", vm.otpKey.text.toString())
+    }
+
+    @Test
+    fun `switching off an entry with a code also drops a pasted link's settings`() = runTest(dispatcher) {
+        vm.startEdit(id("Example Mail"))
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=8&algorithm=SHA256")
+        vm.toggleOtpSettings()
+        vm.setOtpOn(false)
+        vm.setOtpOn(true)
+        val otp = vm.state.value!!.otp
+        assertEquals(6, otp.digits)
+        assertEquals(org.onekash.kashpass.vault.otp.OtpAlgorithm.SHA1, otp.algorithm)
+        assertFalse(otp.settingsOpen)
+        assertFalse(otp.keyOpen)
+    }
+
+    @Test
+    fun `a link fills a new entry's title and user name without bidi controls`() = runTest(dispatcher) {
+        vm.startAdd(null)
+        advanceUntilIdle()
+        vm.openOtpKey()
+        typeKey("otpauth://totp/Git%E2%80%AEbuH:me%E2%80%8F%40x.test?secret=JBSWY3DPEHPK3PXP&issuer=Git%E2%80%AEbuH")
+        assertEquals("GitbuH", vm.state.value!!.title)
+        assertEquals("me@x.test", vm.state.value!!.userName)
+    }
+
+    @Test
+    fun `an image gives its key, or says it holds no code, another code, or can't be read`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        val cases = listOf(
+            org.onekash.kashpass.platform.ImageScan.NoQrCode to ScanProblem.NO_QR_CODE,
+            org.onekash.kashpass.platform.ImageScan.Unreadable to ScanProblem.UNREADABLE_IMAGE,
+            org.onekash.kashpass.platform.ImageScan.Found("WIFI:S:home;;") to ScanProblem.NOT_A_SETUP_LINK,
+        )
+        for ((scan, problem) in cases) {
+            vm.imagePickStarted()
+            vm.readImage { scan }
+            advanceUntilIdle()
+            assertEquals(problem, vm.state.value!!.otp.scanProblem)
+        }
+        vm.imagePickStarted()
+        vm.readImage(null)
+        advanceUntilIdle()
+        assertEquals("a cancelled picker changes nothing", ScanProblem.NOT_A_SETUP_LINK, vm.state.value!!.otp.scanProblem)
+        vm.imagePickStarted()
+        vm.readImage { org.onekash.kashpass.platform.ImageScan.Found("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP") }
+        advanceUntilIdle()
+        assertTrue(vm.state.value!!.otp.keyValid)
+        assertNull(vm.state.value!!.otp.scanProblem)
+    }
+
+    @Test
+    fun `a refused camera or one that fails to start says so and leaves the other ways`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.cameraUnavailable()
+        assertEquals(ScanProblem.CAMERA_OFF, vm.state.value!!.otp.scanProblem)
+        vm.startScan()
+        assertNull(vm.state.value!!.otp.scanProblem)
+        vm.cameraFailed()
+        assertFalse(vm.state.value!!.otp.scanning)
+        assertEquals(ScanProblem.CAMERA_FAILED, vm.state.value!!.otp.scanProblem)
     }
 
     @Test

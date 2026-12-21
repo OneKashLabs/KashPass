@@ -9,13 +9,17 @@ import org.onekash.kashpass.vault.kdbx.Digests
 import org.onekash.kashpass.vault.kdbx.HmacSha256
 import org.onekash.kashpass.vault.kdbx.KdbxException
 import org.onekash.kashpass.vault.kdbx.Salsa20
+import org.onekash.kashpass.vault.otp.OtpAlgorithm
+import org.onekash.kashpass.vault.otp.OtpHmac
+import org.onekash.kashpass.vault.otp.Totp
 
 /**
  * Published vectors for the container primitives: AES-256-CBC (NIST SP 800-38A F.2.5 and F.2.6),
- * HMAC-SHA-256 (RFC 4231 test cases 1-7), SHA-256 and SHA-512 (the FIPS 180-4 example messages)
- * and PKCS#7 edge cases, which run on the platform's crypto provider, and the ChaCha20 and
- * Salsa20 vectors of [KeystreamVectors]. [failures] runs them all and names each that fails, so
- * the same set runs on the host JVM and on Android's provider under Robolectric.
+ * HMAC-SHA-256 (RFC 4231 test cases 1-7), SHA-256 and SHA-512 (the FIPS 180-4 example messages),
+ * PKCS#7 edge cases, the RFC 6238 appendix B one-time codes (HMAC-SHA-1, -256 and -512) and the
+ * long-key HMAC cases of RFC 2202 and RFC 4231, which run on the platform's crypto provider, and
+ * the ChaCha20 and Salsa20 vectors of [KeystreamVectors]. [failures] runs them all and names each
+ * that fails, so the same set runs on the host JVM and on Android's provider under Robolectric.
  */
 object PrimitiveVectors {
 
@@ -85,6 +89,20 @@ object PrimitiveVectors {
                 "501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909",
         ),
     )
+
+    class OneTimeCode(val time: Long, val sha1: String, val sha256: String, val sha512: String)
+
+    /** RFC 6238 appendix B, with the reference code's 20, 32 and 64-byte seeds. */
+    val oneTimeCodes = listOf(
+        OneTimeCode(59, "94287082", "46119246", "90693936"),
+        OneTimeCode(1111111109, "07081804", "68084774", "25091201"),
+        OneTimeCode(1111111111, "14050471", "67062674", "99943326"),
+        OneTimeCode(1234567890, "89005924", "91819424", "93441116"),
+        OneTimeCode(2000000000, "69279037", "90698825", "38618901"),
+        OneTimeCode(20000000000, "65353130", "77737706", "47863826"),
+    )
+
+    private const val SEED = "3132333435363738393031323334353637383930"
 
     /** Plaintext lengths around the AES block size for the padding round trip. */
     val paddingLengths = listOf(0, 1, 15, 16, 17, 31, 32, 1024 * 1024 + 1)
@@ -176,6 +194,27 @@ object PrimitiveVectors {
             val data = ByteArray(expected.size)
             Salsa20(v.key.hexToByteArray(), v.nonce.hexToByteArray(), initialBlock = (v.position / 64).toLong()).use { it.xor(data, 0, data.size) }
             data.contentEquals(expected)
+        }
+        val seeds = mapOf(
+            OtpAlgorithm.SHA1 to SEED.hexToByteArray(),
+            OtpAlgorithm.SHA256 to (SEED + SEED.take(24)).hexToByteArray(),
+            OtpAlgorithm.SHA512 to (SEED.repeat(3) + SEED.take(8)).hexToByteArray(),
+        )
+        for (v in oneTimeCodes) {
+            for ((algorithm, code) in listOf(OtpAlgorithm.SHA1 to v.sha1, OtpAlgorithm.SHA256 to v.sha256, OtpAlgorithm.SHA512 to v.sha512)) {
+                check("RFC 6238 $algorithm at ${v.time}") { Totp.code(seeds.getValue(algorithm), Totp.counter(v.time, 30), 8, algorithm) == code }
+            }
+        }
+        // A key longer than the hash block is hashed first: RFC 2202 and RFC 4231 test case 6.
+        val longData = "Test Using Larger Than Block-Size Key - Hash Key First".encodeToByteArray()
+        check("RFC 2202 HMAC-SHA-1 test case 6") {
+            OtpHmac.mac(OtpAlgorithm.SHA1, "aa".repeat(80).hexToByteArray(), longData).contentEquals("aa4ae5e15272d00e95705637ce8a3b55ed402112".hexToByteArray())
+        }
+        check("RFC 4231 HMAC-SHA-512 test case 6") {
+            OtpHmac.mac(OtpAlgorithm.SHA512, "aa".repeat(131).hexToByteArray(), longData).contentEquals(
+                ("80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f352" +
+                    "6b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598").hexToByteArray(),
+            )
         }
         for (n in listOf(1, 15, 17)) check("ciphertext of $n bytes is not a block multiple") {
             try {

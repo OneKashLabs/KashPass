@@ -4,6 +4,8 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -13,6 +15,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertEquals
 import androidx.compose.ui.test.assertAll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,12 +48,22 @@ class EntryEditorTest {
     private val password = TextFieldState("hunter2")
     private val groups = listOf(GroupChoice("root", "Database", true), GroupChoice("g1", "Email", false), GroupChoice("g2", "Work / Email", false))
 
+    private val otpKey = TextFieldState()
+
     private fun show(state: EditorUiState) {
         rule.setContent {
             KashPassTheme {
                 EntryEditor(
                     state = state,
                     password = password,
+                    otpKey = otpKey,
+                    otpActions = OtpSectionActions(
+                        onScan = { calls += "scan" },
+                        onChooseImage = { calls += "image" },
+                        onEnterKey = { calls += "key" },
+                        onSwitch = { calls += "switch:$it" },
+                        onUndoRemove = { calls += "undo" },
+                    ),
                     onTitle = { calls += "title:$it" },
                     onUserName = {},
                     onUrl = {},
@@ -66,6 +81,91 @@ class EntryEditorTest {
 
     private fun editing(saving: Boolean = false, problem: SaveResult? = null) =
         EditorUiState("id", "Bank", "alice", "https://bank", "notes", null, emptyList(), saving = saving, problem = problem)
+
+    @Test
+    fun `an entry without a code shows the switch off and no setup buttons`() {
+        show(editing())
+        rule.onNodeWithText("Two-step verification (TOTP)").performScrollTo().assertIsOff()
+        rule.onNodeWithText("Scan QR code").assertDoesNotExist()
+        rule.onNodeWithText("Two-step verification (TOTP)").performClick()
+        assertEquals(listOf("switch:true"), calls)
+    }
+
+    @Test
+    fun `switched on, the section offers scan, image and key with icons`() {
+        show(editing().copy(otp = OtpEditorState(setupOpen = true)))
+        rule.onNodeWithText("Two-step verification (TOTP)").performScrollTo().assertIsOn()
+        rule.onNodeWithText("Scan QR code").performScrollTo().performClick()
+        rule.onNodeWithText("Choose image").performScrollTo().performClick()
+        rule.onNodeWithText("Enter key").performScrollTo().performClick()
+        assertEquals(listOf("scan", "image", "key"), calls)
+        rule.onNodeWithText("Remove").assertDoesNotExist()
+        rule.onNodeWithTag(OTP_SCAN_ICON_TAG, useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag(OTP_IMAGE_ICON_TAG, useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag(OTP_KEY_ICON_TAG, useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun `an entry with a code shows its settings with Replace, the switch turns it off, then Undo`() {
+        var state by mutableStateOf(editing().copy(otp = OtpEditorState(current = OtpSummary(6, 30), hasKeyFields = true)))
+        rule.setContent { KashPassTheme { EntryEditor(state, password, otpKey, OtpSectionActions(onEnterKey = { calls += "key" }, onSwitch = { calls += "switch:$it" }, onUndoRemove = { calls += "undo" }), {}, {}, {}, {}, {}, {}, {}, {}, { calls += "save" }, {}) } }
+        rule.onNodeWithText("Two-step verification (TOTP)").performScrollTo().assertIsOn()
+        rule.onNodeWithText("One-time code · 6 digits · every 30 s").performScrollTo().assertExists()
+        rule.onNodeWithText("Replace").performClick()
+        rule.onNodeWithText("Two-step verification (TOTP)").performClick()
+        assertEquals(listOf("key", "switch:false"), calls)
+        state = state.copy(otp = state.otp.copy(removed = true))
+        rule.onNodeWithText("Two-step verification (TOTP)").assertIsOff()
+        rule.onNodeWithText("Removed when you save.").performScrollTo().assertExists()
+        rule.onNodeWithText("Undo").performClick()
+        assertEquals(listOf("key", "switch:false", "undo"), calls)
+        state = state.copy(otp = state.otp.copy(removed = false, keyOpen = true, replaces = listOf("otp")))
+        rule.onNodeWithText("Replaces the current key when you save.").performScrollTo().assertExists()
+        rule.onNodeWithText("Replaces the 'otp' field. Some other apps use that field instead.").performScrollTo().assertExists()
+        rule.onNodeWithText("Save first. Then enter a code from this entry on the site.").performScrollTo().assertExists()
+    }
+
+    @Test
+    fun `a bad period shows under the key with Other settings closed, and Save is off`() {
+        show2 { editing().copy(otp = OtpEditorState(setupOpen = true, keyOpen = true, keyValid = true, period = "")) }
+        rule.onNodeWithText("Set a period of 1 to 86400 seconds in Other settings.").performScrollTo().assertExists()
+        rule.onNodeWithText("every 0 s", substring = true).assertDoesNotExist()
+        rule.onNodeWithTag(SAVE_TAG).assertIsNotEnabled()
+    }
+
+    @Test
+    fun `a link's issuer and account show under the key field`() {
+        var state by mutableStateOf(editing().copy(otp = OtpEditorState(setupOpen = true, keyOpen = true, keyValid = true, linkIssuer = "GitHub", linkAccount = "alex@example.com")))
+        show2 { state }
+        rule.onNodeWithText("For GitHub · alex@example.com").performScrollTo().assertExists()
+        state = state.copy(otp = state.otp.copy(linkAccount = null))
+        rule.onNodeWithText("For GitHub").performScrollTo().assertExists()
+        state = state.copy(otp = state.otp.copy(linkIssuer = null))
+        rule.onNodeWithText("For", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `the key field shows the settings in use, or what is wrong, and an invalid key disables Save`() {
+        var state by mutableStateOf(editing().copy(otp = OtpEditorState(setupOpen = true, keyOpen = true, keyValid = true)))
+        show2 { state }
+        rule.onNodeWithText("Setup key or link").performScrollTo().assertExists()
+        state = state.copy(otp = state.otp.copy(keyValid = false))
+        rule.onNodeWithText("On the site's setup page, often under \"Can't scan the code?\"").performScrollTo().assertExists()
+        state = state.copy(otp = state.otp.copy(keyValid = true))
+        rule.onNodeWithText("Valid key · 6 digits · every 30 s · SHA-1").performScrollTo().assertExists()
+        rule.onNodeWithTag(SAVE_TAG).assertIsEnabled()
+        state = state.copy(otp = state.otp.copy(keyValid = false, keyProblem = org.onekash.kashpass.vault.otp.OtpInput.Invalid(org.onekash.kashpass.vault.otp.OtpInput.Problem.BAD_CHARACTER, '1', listOf('I', 'L'))))
+        rule.onNodeWithText("Setup keys use A to Z and 2 to 7. \"1\" isn't one; did you mean I or L?").performScrollTo().assertExists()
+        rule.onNodeWithTag(SAVE_TAG).assertIsNotEnabled()
+        state = state.copy(otp = state.otp.copy(keyProblem = org.onekash.kashpass.vault.otp.OtpInput.Invalid(org.onekash.kashpass.vault.otp.OtpInput.Problem.UNSUPPORTED_DIGITS)))
+        rule.onNodeWithText("This link uses settings KashPass can't make codes with.").performScrollTo().assertExists()
+        state = state.copy(otp = state.otp.copy(keyProblem = null, scanProblem = ScanProblem.CAMERA_OFF))
+        rule.onNodeWithText("Camera access is off. Choose an image or enter the key instead.").performScrollTo().assertExists()
+    }
+
+    private fun show2(state: () -> EditorUiState) {
+        rule.setContent { KashPassTheme { EntryEditor(state(), password, otpKey, OtpSectionActions(), {}, {}, {}, {}, {}, {}, {}, {}, { calls += "save" }, {}) } }
+    }
 
     @Test
     fun `the editor shows the five fields with the password masked and a reveal toggle`() {
@@ -105,6 +205,16 @@ class EntryEditorTest {
         rule.onNodeWithContentDescription("Close without saving").assertDoesNotExist()
         rule.onNodeWithText("Discard?").performClick()
         assertEquals(listOf("close"), calls)
+    }
+
+    @Test
+    fun `the one-time code switch follows the password generator and comes before the URL`() {
+        show(editing())
+        val generate = rule.onNodeWithText("Generate").fetchSemanticsNode().boundsInRoot
+        val switch = rule.onNodeWithText("Two-step verification (TOTP)").fetchSemanticsNode().boundsInRoot
+        val url = rule.onNodeWithText("URL").fetchSemanticsNode().boundsInRoot
+        assertTrue("the switch sits below the generator", generate.bottom <= switch.top)
+        assertTrue("the switch sits above the URL", switch.bottom <= url.top)
     }
 
     @Test

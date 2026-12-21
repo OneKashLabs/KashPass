@@ -354,7 +354,7 @@ class BackupsViewModelTest {
         val items = sheetWith(2, window = 300)
         vm.stageDelete(items[1], window.milliseconds)
         backups.pinned = setOf(loc)
-        await { vm.state.value?.undo == 0 }
+        await { vm.state.value?.notice == BackupsNotice.PINNED }
         assertEquals(items, vm.state.value!!.items)
         assertEquals(BackupsNotice.PINNED, vm.state.value!!.notice)
         vm.noticeShown()

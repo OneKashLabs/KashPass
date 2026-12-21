@@ -146,6 +146,10 @@ class DependencyRuleTest {
         /** Package roots the sources may import: project, platform, Kotlin, test libraries. */
         val ROOTS = listOf(
             "org.onekash.kashpass", "android", "androidx", "java", "javax", "org.w3c.dom", "kotlin", "kotlinx.coroutines",
+            // The XML pull parser Android's platform classes include.
+            "org.xmlpull.v1",
+            // ZXing core, the app's QR decoder for one-time code setup (no dependencies).
+            "com.google.zxing",
             "org.junit", "org.robolectric", "com.code_intelligence.jazzer",
             // Roborazzi, the app tests' screen capture under Robolectric.
             "com.github.takahirom.roborazzi",

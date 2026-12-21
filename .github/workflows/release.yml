@@ -30,8 +30,7 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
-      # build-tools 34 signs: F-Droid's reproducible-build check copies the signature as that
-      # apksigner writes it.
+      # build-tools 34 signs, the same apksigner the private release script uses.
       - name: Install Android platform 37 and build-tools 34
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;34.0.0" > /dev/null
 

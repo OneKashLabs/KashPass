@@ -196,9 +196,9 @@ class VaultIndexTest {
             listOf(
                 "UserName" to FieldKind.USER_NAME,
                 "Password" to FieldKind.PASSWORD,
-                // Custom fields keep the vault's order, not sorted by key.
+                // Custom fields keep the vault's order; the otp key line comes last.
                 "Account number" to FieldKind.CUSTOM,
-                "otp" to FieldKind.CUSTOM,
+                "otp" to FieldKind.OTP_KEY,
             ),
             details.fields.map { it.name to it.kind },
         )

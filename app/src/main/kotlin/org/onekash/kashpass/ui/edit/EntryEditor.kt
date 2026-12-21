@@ -59,17 +59,21 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.size
 
 /**
- * Shows the entry editor: the five standard fields, a password generator, and for a new entry the
- * group it goes into. While a save runs, every control is disabled and "Saving…" replaces Save in
- * the top bar; a refusal the editor can explain shows in place. A close with unsaved changes
- * shows "Discard?" in the close button's place ([EditorUiState.discardConfirm]). Everything comes
- * from [state] and the [password] field.
+ * Shows the entry editor: the five standard fields, a password generator, the one-time code section
+ * ([OneTimeCodeSection], its key in [otpKey]), and for a new entry the group it goes into. Save is
+ * disabled while the one-time code section holds an invalid key or period. While a save runs, every
+ * control is disabled and "Saving…" replaces Save in the top bar; a refusal the editor can explain
+ * shows in place. A close with unsaved changes shows "Discard?" in the close button's place
+ * ([EditorUiState.discardConfirm]). Everything comes from [state] and the [password] and [otpKey]
+ * fields.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EntryEditor(
     state: EditorUiState,
     password: TextFieldState,
+    otpKey: TextFieldState = TextFieldState(),
+    otpActions: OtpSectionActions = OtpSectionActions(),
     onTitle: (String) -> Unit,
     onUserName: (String) -> Unit,
     onUrl: (String) -> Unit,
@@ -124,7 +128,7 @@ fun EntryEditor(
                             )
                         }
                     } else {
-                        TextButton(onClick = onSave, modifier = Modifier.testTag(SAVE_TAG)) {
+                        TextButton(onClick = onSave, enabled = !state.otp.blocksSave, modifier = Modifier.testTag(SAVE_TAG)) {
                             Text(stringResource(R.string.editor_save))
                         }
                     }
@@ -143,6 +147,7 @@ fun EntryEditor(
             Field(state.userName, onUserName, R.string.field_user_name, "UserName" in state.protectedKeys, enabled)
             PasswordField(password, enabled)
             Generator(state, enabled, onLength, onSymbols, onGenerate)
+            OneTimeCodeSection(state.otp, otpKey, enabled, otpActions)
             Field(state.url, onUrl, R.string.field_url, "URL" in state.protectedKeys, enabled)
             Field(state.notes, onNotes, R.string.field_notes, "Notes" in state.protectedKeys, enabled, Modifier.padding(bottom = 24.dp), singleLine = false)
         }

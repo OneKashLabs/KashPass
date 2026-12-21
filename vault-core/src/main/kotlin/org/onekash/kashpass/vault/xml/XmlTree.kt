@@ -176,6 +176,14 @@ internal class XmlElement private constructor(
         markSubtree()
     }
 
+    /** Removes attribute [name] when present. */
+    fun removeAttribute(name: String) {
+        if (attrs.removeAll { it.name == name }) {
+            attributesChanged = true
+            markSubtree()
+        }
+    }
+
     /** Inserts the detached [node] at [index] among the children. */
     fun insert(index: Int, node: XmlNode) {
         require(node.parent == null) { "node already has a parent" }

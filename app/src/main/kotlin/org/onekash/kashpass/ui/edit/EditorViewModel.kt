@@ -6,8 +6,11 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -15,18 +18,25 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.onekash.kashpass.platform.ImageScan
 import org.onekash.kashpass.session.EditCheck
 import org.onekash.kashpass.session.SaveCoordinator
 import org.onekash.kashpass.session.SessionHolder
 import org.onekash.kashpass.vault.doc.ProtectedText
+import org.onekash.kashpass.vault.doc.VaultDocument
 import org.onekash.kashpass.vault.edit.EditResult
 import org.onekash.kashpass.vault.edit.EntryDraft
 import org.onekash.kashpass.vault.edit.EntryEdits
 import org.onekash.kashpass.vault.edit.GroupChoice
 import org.onekash.kashpass.vault.generate.PasswordGenerator
+import org.onekash.kashpass.vault.otp.OtpAlgorithm
+import org.onekash.kashpass.vault.otp.OtpChange
+import org.onekash.kashpass.vault.otp.OtpInput
+import org.onekash.kashpass.vault.otp.OtpSpec
 import org.onekash.kashpass.vault.save.SaveResult
 
 /** What the editor shows; null while no entry is being edited or added. */
@@ -49,11 +59,65 @@ data class EditorUiState(
     val protectedKeys: Set<String> = emptySet(),
     /** True after a close with unsaved changes; the close button reads "Discard?" until tapped. */
     val discardConfirm: Boolean = false,
+    val otp: OtpEditorState = OtpEditorState(),
 ) {
     val adding: Boolean get() = entryId == null
 
     override fun toString() = "EditorUiState(adding=$adding, saving=$saving)"
 }
+
+/**
+ * The editor's one-time code section. [current] is the code the entry has (null: none or none
+ * usable), [hasKeyFields] true when it has fields that switching off deletes, [replaces] the
+ * older key fields a new key removes. The key itself is only in [EditorViewModel.otpKey];
+ * [keyValid] and [keyProblem] describe it, and [linkIssuer] and [linkAccount] name what a valid
+ * link is for. [digits], [period] (as typed) and [algorithm] are the settings a new key is saved
+ * with.
+ */
+data class OtpEditorState(
+    val current: OtpSummary? = null,
+    val hasKeyFields: Boolean = false,
+    val replaces: List<String> = emptyList(),
+    /** True when the key field is open (Enter key, Replace, or a scanned or chosen code). */
+    val keyOpen: Boolean = false,
+    /**
+     * True after switching off an entry with key fields, until Undo; Save removes every key
+     * field.
+     */
+    val removed: Boolean = false,
+    /** True once the section is opened: the switch turned on, Enter key, Replace, or a scan. */
+    val setupOpen: Boolean = false,
+    val keyValid: Boolean = false,
+    val keyProblem: OtpInput.Invalid? = null,
+    val digits: Int = OtpSpec.DEFAULT_DIGITS,
+    val period: String = OtpSpec.DEFAULT_PERIOD.toString(),
+    val algorithm: OtpAlgorithm = OtpSpec.DEFAULT_ALGORITHM,
+    val settingsOpen: Boolean = false,
+    /** Why the last scan or image gave no key, or null. */
+    val scanProblem: ScanProblem? = null,
+    /** True while the camera scanner covers the editor. */
+    val scanning: Boolean = false,
+    val linkIssuer: String? = null,
+    val linkAccount: String? = null,
+) {
+    /** True when the switch is on: key fields not removed, or the user turned it on. */
+    val switchOn: Boolean get() = !removed && (current != null || hasKeyFields || setupOpen)
+
+    /** The typed period, or null when it is not a whole number of seconds in [OtpInput.PERIOD]. */
+    val periodSeconds: Long? get() = period.trim().toLongOrNull()?.takeIf { it in OtpInput.PERIOD }
+
+    /** True when the section holds something Save cannot write: an invalid key or period. */
+    val blocksSave: Boolean get() = keyOpen && !removed && (keyProblem != null || (keyValid && periodSeconds == null))
+
+    /** True when Save changes the one-time code. */
+    val changes: Boolean get() = removed || (keyOpen && (keyValid || keyProblem != null))
+}
+
+/** The settings of an entry's current code, for the section's summary line. */
+data class OtpSummary(val digits: Int, val period: Long)
+
+/** Why a scan or a chosen image gave no key. */
+enum class ScanProblem { CAMERA_OFF, CAMERA_FAILED, NOT_A_SETUP_LINK, HOTP_LINK, STEAM_LINK, LINK_SETTINGS, NO_QR_CODE, UNREADABLE_IMAGE }
 
 /** What a close request does; see [resolveEditorDismiss]. */
 enum class EditorDismiss { DISMISS, SHOW_CONFIRM, BLOCKED }
@@ -75,7 +139,7 @@ enum class EditorNotice { UPDATED, ENTRY_GONE, CHECK_FAILED, TIMED_OUT, SLOW, SA
 /**
  * Edits and adds entries for the unlocked session. Lives in the activity's view model store, so a
  * configuration change keeps an edit in progress; nothing is saved to instance state, and a lock
- * ([SessionHolder.current] turning null) discards the edit and wipes the password field.
+ * ([SessionHolder.current] turning null) discards the edit and wipes the password and key fields.
  * [EditorViewModelTest] pins each transition.
  */
 class EditorViewModel(
@@ -97,6 +161,31 @@ class EditorViewModel(
     /** The password field. Never saved to instance state; cleared whenever the editor closes. */
     val password = TextFieldState()
 
+    /**
+     * The one-time code key field: a setup key or an `otpauth://totp/` link. Never saved to
+     * instance state; cleared whenever the editor closes. Call [otpKeyChanged] after it changes.
+     */
+    val otpKey = TextFieldState()
+
+    // The entry a save in progress sets a key on, for [codeSetUp].
+    private var pendingSetUp: String? = null
+
+    // The entry's code when the editor opened: a Set with the same key and settings reports no
+    // set-up.
+    private var currentSpec: OtpSpec? = null
+
+    // The key text [otpKeyChanged] last read; a link's settings apply only when the text changes,
+    // not when the key field is shown again.
+    private var lastKey = CharArray(0)
+    private val setUps = Channel<String>(Channel.CONFLATED)
+
+    /**
+     * Emits the entry id after a save that set a one-time code succeeds, directly or through
+     * Retry on the save-problem sheet, so the browser opens the entry with its code. Buffered
+     * until the browser collects it; a lock drops it.
+     */
+    val codeSetUp: Flow<String> = setUps.receiveAsFlow()
+
     // The fields as the editor opened them, to tell whether a close loses anything. The password
     // copy is wiped on close, like the field.
     private var baseline: EditorUiState? = null
@@ -108,16 +197,14 @@ class EditorViewModel(
                 // A running check would use the key of a released session.
                 checking?.cancel()
                 retry = null
+                setUps.tryReceive()
                 close()
             }
         }
         // A retry from the choices sheet that succeeds finishes this edit too.
         viewModelScope.launch {
             coordinator.results.collect { event ->
-                if (event.result is SaveResult.Saved && mutable.value?.problem != null) {
-                    notices.tryEmit(EditorNotice.SAVED)
-                    close()
-                }
+                if (event.result is SaveResult.Saved && mutable.value?.problem != null) saved()
             }
         }
     }
@@ -157,10 +244,17 @@ class EditorViewModel(
                 return@launch
             }
             password.setTextAndPlaceCursorAtEnd(draft.password.reveal())
+            val otp = EntryEdits.otpOf(document, entryId)
+            currentSpec = otp?.spec
             open(
                 EditorUiState(
                     entryId, draft.title, draft.userName, draft.url, draft.notes, null, emptyList(),
                     protectedKeys = EntryEdits.protectedKeys(document, entryId),
+                    otp = OtpEditorState(
+                        current = otp?.spec?.let { OtpSummary(it.digits, it.period) },
+                        hasKeyFields = otp?.hasKeyFields == true,
+                        replaces = otp?.replaces.orEmpty(),
+                    ),
                 ),
             )
         }
@@ -214,6 +308,7 @@ class EditorViewModel(
     }
 
     private fun open(state: EditorUiState) {
+        generation++
         mutable.value = state
         baseline = state
         baselinePassword.fill('\u0000')
@@ -227,6 +322,7 @@ class EditorViewModel(
     private fun hasChanges(s: EditorUiState): Boolean {
         val b = baseline ?: return false
         if (s.title != b.title || s.userName != b.userName || s.url != b.url || s.notes != b.notes || s.groupId != b.groupId) return true
+        if (s.otp.changes) return true
         val text = password.text
         if (text.length != baselinePassword.size) return true
         return text.indices.any { text[it] != baselinePassword[it] }
@@ -251,6 +347,196 @@ class EditorViewModel(
     fun setLength(length: Int) = change { copy(length = length.coerceIn(PasswordGenerator.MIN_LENGTH, PasswordGenerator.MAX_LENGTH)) }
     fun setSymbols(symbols: Boolean) = change { copy(symbols = symbols) }
 
+    // Counts editor openings and closes; a scan or image result from an earlier one is dropped.
+    private var generation = 0L
+
+    /** Identifies the open edit; pass it back with a scan or image result. */
+    val scanGeneration: Long get() = generation
+
+    /** Shows the camera scanner; call after the camera permission is granted. */
+    fun startScan() {
+        imageEpoch++
+        change { copy(otp = otp.copy(scanning = true, scanProblem = null)) }
+    }
+
+    /** Closes the scanner: Close or Back. */
+    fun stopScan() = change { copy(otp = otp.copy(scanning = false, scanProblem = null)) }
+
+    /** Reports that the camera permission was refused or the phone has no camera. */
+    fun cameraUnavailable() = change { copy(otp = otp.copy(scanning = false, scanProblem = ScanProblem.CAMERA_OFF)) }
+
+    /** Reports that the camera failed to open. */
+    fun cameraFailed() = change { copy(otp = otp.copy(scanning = false, scanProblem = ScanProblem.CAMERA_FAILED)) }
+
+    /**
+     * Takes the text of a QR code the scanner found during edit [generation]. An `otpauth://`
+     * link closes the scanner and fills the key field. Other text, and a link of another type or
+     * with counter-based, Steam or unsupported settings, shows why it can't be used and scanning
+     * goes on. Returns true
+     * when the link was taken.
+     */
+    fun onScanned(text: String, generation: Long): Boolean {
+        if (generation != this.generation || mutable.value?.otp?.scanning != true) return false
+        val refused = if (!isSetupLink(text)) ScanProblem.NOT_A_SETUP_LINK else unusableLink(text)
+        if (refused != null) {
+            change { copy(otp = otp.copy(scanProblem = refused)) }
+            return false
+        }
+        fillKey(text)
+        return true
+    }
+
+    // The reason a setup link needs a different QR code, or null when the key field can take it
+    // (a link with an empty, short or badly written key goes there, which names the problem).
+    private fun unusableLink(text: String): ScanProblem? = when ((OtpInput.parse(text) as? OtpInput.Invalid)?.problem) {
+        OtpInput.Problem.NOT_A_LINK -> ScanProblem.NOT_A_SETUP_LINK
+        OtpInput.Problem.HOTP -> ScanProblem.HOTP_LINK
+        OtpInput.Problem.STEAM -> ScanProblem.STEAM_LINK
+        OtpInput.Problem.UNSUPPORTED_ALGORITHM, OtpInput.Problem.UNSUPPORTED_DIGITS, OtpInput.Problem.BAD_PERIOD -> ScanProblem.LINK_SETTINGS
+        else -> null
+    }
+
+    // The edit the open Photo Picker belongs to; its result is dropped once that edit ends.
+    private var pickGeneration = -1L
+
+    // Bumped when the user changes the key another way (switch off, Enter key, Replace, Scan,
+    // typing), so an image still being read is dropped.
+    private var imageEpoch = 0L
+
+    /** Records that the Photo Picker opens for the current edit. */
+    fun imagePickStarted() {
+        pickGeneration = generation
+    }
+
+    /**
+     * Reads the image the Photo Picker returned with [read], off the main thread, and takes what
+     * it held; a read that throws counts as [ImageScan.Unreadable]. Does nothing when the picker
+     * was cancelled ([read] null), the edit it opened for has ended, or the user changed the key
+     * another way while it was read.
+     */
+    fun readImage(read: (suspend () -> ImageScan)?) {
+        val forEdit = pickGeneration
+        pickGeneration = -1L
+        if (read == null || forEdit != generation) return
+        val epoch = imageEpoch
+        viewModelScope.launch {
+            val scan = withContext(compute) {
+                try {
+                    read()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ImageScan.Unreadable
+                } catch (e: OutOfMemoryError) {
+                    ImageScan.Unreadable
+                }
+            }
+            if (epoch == imageEpoch) onImage(scan, forEdit)
+        }
+    }
+
+    /** Takes what a chosen image held, during edit [generation]. */
+    fun onImage(scan: ImageScan, generation: Long) {
+        if (generation != this.generation || mutable.value == null) return
+        when (scan) {
+            is ImageScan.Found -> {
+                val refused = if (!isSetupLink(scan.text)) ScanProblem.NOT_A_SETUP_LINK else unusableLink(scan.text)
+                if (refused == null) fillKey(scan.text) else change { copy(otp = otp.copy(scanProblem = refused)) }
+            }
+            ImageScan.NoQrCode -> change { copy(otp = otp.copy(scanProblem = ScanProblem.NO_QR_CODE)) }
+            ImageScan.Unreadable -> change { copy(otp = otp.copy(scanProblem = ScanProblem.UNREADABLE_IMAGE)) }
+        }
+    }
+
+    private fun isSetupLink(text: String) = OtpInput.isLink(text)
+
+    private fun fillKey(text: String) {
+        otpKey.setTextAndPlaceCursorAtEnd(text.trim())
+        change { copy(otp = otp.copy(scanning = false, scanProblem = null, keyOpen = true, removed = false, setupOpen = true)) }
+        otpKeyChanged()
+    }
+
+    /** Opens the key field: Enter key, or Replace on an entry with a key. */
+    fun openOtpKey() {
+        imageEpoch++
+        change { copy(otp = otp.copy(keyOpen = true, removed = false, setupOpen = true, scanProblem = null)) }
+    }
+
+    /**
+     * Reads [otpKey] again. A valid link, when the text changed since the last call, sets the
+     * settings from its parameters and, on a new entry, fills an empty title and user name from
+     * its issuer and account; a filled field never changes. A valid link's issuer and account,
+     * without bidirectional control characters, go to [OtpEditorState.linkIssuer] and
+     * [OtpEditorState.linkAccount] so the section shows what the link is for.
+     */
+    fun otpKeyChanged() {
+        val text = otpKey.text.toString()
+        val input = OtpInput.parse(text)
+        val chars = text.toCharArray()
+        val changed = !chars.contentEquals(lastKey)
+        if (changed) imageEpoch++
+        lastKey.fill('\u0000')
+        lastKey = chars
+        change {
+            val link = (input as? OtpInput.Valid)?.takeIf { it.fromLink }
+            var next = copy(
+                otp = otp.copy(
+                    keyValid = input is OtpInput.Valid,
+                    keyProblem = input as? OtpInput.Invalid,
+                    linkIssuer = link?.issuer?.let(::withoutBidi),
+                    linkAccount = link?.account?.let(::withoutBidi),
+                ),
+            )
+            if (changed && input is OtpInput.Valid && input.fromLink) {
+                // The link's issuer and account fill only a new entry.
+                val adding = entryId == null
+                next = next.copy(
+                    title = if (adding) title.ifEmpty { input.issuer?.let(::withoutBidi).orEmpty() } else title,
+                    userName = if (adding) userName.ifEmpty { input.account?.let(::withoutBidi).orEmpty() } else userName,
+                    otp = next.otp.copy(digits = input.setup.digits, period = input.setup.period.toString(), algorithm = input.setup.algorithm),
+                )
+            }
+            next
+        }
+    }
+
+    /**
+     * Turns the one-time code section on or off. On shows the setup buttons, or takes back a
+     * removal. Off drops the key typed, scanned or being read from an image, and the settings
+     * with it; an entry with key fields has them marked for removal on Save, and Undo or
+     * switching on again takes it back.
+     */
+    fun setOtpOn(on: Boolean) {
+        if (on) {
+            change { copy(otp = otp.copy(removed = false, setupOpen = true)) }
+            return
+        }
+        imageEpoch++
+        clearOtpKey()
+        change {
+            copy(
+                otp = OtpEditorState(
+                    current = otp.current,
+                    hasKeyFields = otp.hasKeyFields,
+                    replaces = otp.replaces,
+                    removed = otp.current != null || otp.hasKeyFields,
+                ),
+            )
+        }
+    }
+
+    // Wipes the key field and the copy of it [otpKeyChanged] keeps.
+    private fun clearOtpKey() {
+        otpKey.clearText()
+        lastKey.fill('\u0000')
+        lastKey = CharArray(0)
+    }
+
+    fun toggleOtpSettings() = change { copy(otp = otp.copy(settingsOpen = !otp.settingsOpen)) }
+    fun setOtpDigits(digits: Int) = change { copy(otp = otp.copy(digits = digits.coerceIn(OtpInput.DIGITS))) }
+    fun setOtpPeriod(text: String) = change { copy(otp = otp.copy(period = text.filter { it.isDigit() }.take(5))) }
+    fun setOtpAlgorithm(algorithm: OtpAlgorithm) = change { copy(otp = otp.copy(algorithm = algorithm)) }
+
     /** Replaces the password with a generated one using the current length and symbols. */
     fun generate() {
         val s = mutable.value ?: return
@@ -265,19 +551,24 @@ class EditorViewModel(
     /**
      * Saves the entry. With no field changed it closes without saving; otherwise the change is
      * saved at once and the editor closes after a verified save, or stays open with the reason.
+     * Does nothing while the one-time code section holds an invalid key or period.
      */
     fun save() {
         val s = mutable.value ?: return
-        if (s.saving) return
+        if (s.saving || s.otp.blocksSave) return
         val unlocked = sessions.current.value ?: return
         val document = unlocked.session.opened.document
+        val otp = otpChange(s.otp) ?: return
         val chars = password.text.toString().toCharArray()
-        val draft = EntryDraft(s.title, s.userName, ProtectedText.of(chars), s.url, s.notes)
+        val draft = EntryDraft(s.title, s.userName, ProtectedText.of(chars), s.url, s.notes, otp)
         change { copy(saving = true, problem = null) }
+        pendingSetUp = null
         viewModelScope.launch {
-            val edited = withContext(compute) {
+            // The edited document, and the entry it sets a one-time code on.
+            val edited: Pair<VaultDocument, String?>? = withContext(compute) {
                 if (s.entryId == null) {
-                    EntryEdits.add(document, s.groupId, draft, now()).document
+                    val added = EntryEdits.add(document, s.groupId, draft, now())
+                    added.document to added.entryId
                 } else {
                     when (val result = EntryEdits.edit(document, s.entryId, draft, now())) {
                         EditResult.Unchanged -> null
@@ -285,31 +576,60 @@ class EditorViewModel(
                             notices.tryEmit(EditorNotice.ENTRY_GONE)
                             null
                         }
-                        is EditResult.Changed -> result.document
+                        is EditResult.Changed -> result.document to s.entryId
                     }
                 }
             }
             if (edited == null) return@launch close()
-            val result = coordinator.save(edited, basedOn = unlocked).await()
+            val current = currentSpec
+            if (otp is OtpChange.Set && (current == null || !otp.setup.spec().sameAs(current))) pendingSetUp = edited.second
+            val result = coordinator.save(edited.first, basedOn = unlocked).await()
             when (result) {
                 null -> close()
-                is SaveResult.Saved -> {
-                    notices.tryEmit(EditorNotice.SAVED)
-                    close()
-                }
+                is SaveResult.Saved -> saved()
                 else -> change { copy(saving = false, problem = result) }
             }
         }
     }
 
-    /** Closes the editor without saving; the password field is wiped. */
+    // A verified save: the notice, the set-up report for the browser, then close.
+    private fun saved() {
+        notices.tryEmit(EditorNotice.SAVED)
+        pendingSetUp?.let { setUps.trySend(it) }
+        close()
+    }
+
+    // What Save does to the one-time code; null when the key field holds an invalid key.
+    private fun otpChange(o: OtpEditorState): OtpChange? = when {
+        o.removed -> OtpChange.Remove
+        !o.keyOpen -> OtpChange.Keep
+        else -> when (val input = OtpInput.parse(otpKey.text.toString())) {
+            OtpInput.Blank -> OtpChange.Keep
+            is OtpInput.Invalid -> null
+            is OtpInput.Valid -> OtpChange.Set(input.setup.with(o.digits, o.periodSeconds ?: return null, o.algorithm))
+        }
+    }
+
+    /** Closes the editor without saving; the password and key fields are wiped. */
     fun close() {
+        generation++
         mutable.value = null
+        pendingSetUp = null
+        currentSpec = null
         password.clearText()
+        clearOtpKey()
         baseline = null
         baselinePassword.fill('\u0000')
         baselinePassword = CharArray(0)
     }
 
     private fun change(block: EditorUiState.() -> EditorUiState) = mutable.update { it?.block() }
+
+    private companion object {
+        // Bidirectional formatting characters, which can make a crafted issuer read as another
+        // name: the marks, the embeddings and overrides, and the isolates.
+        val BIDI = setOf('\u061C', '\u200E', '\u200F') + ('\u202A'..'\u202E') + ('\u2066'..'\u2069')
+
+        fun withoutBidi(text: String): String? = text.filterNot { it in BIDI }.trim().ifEmpty { null }
+    }
 }

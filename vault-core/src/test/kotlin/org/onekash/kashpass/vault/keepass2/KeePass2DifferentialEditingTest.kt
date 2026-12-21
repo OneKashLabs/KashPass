@@ -138,6 +138,10 @@ class KeePass2DifferentialEditingTest {
             Case("add into the templates group", base, listOf(add(ReplayInputs.TEMPLATES)), known = templatesDefaults),
             Case("add into a group inside the templates group", base, listOf(add(ReplayInputs.TEMPLATES_SUB)), known = templatesDefaults),
             Case("delete with the bin present", base, listOf(CompanionOp.Delete(ReplayInputs.OTHER))),
+            Case("set a one-time code", gen("kdbx41"), listOf(CompanionOp.SetOtp(main, "otpauth://totp/?secret=JBSWY3DPEHPK3PXP&digits=8&period=60&algorithm=SHA512"))),
+            Case("set a one-time code with the defaults", gen("kdbx41"), listOf(CompanionOp.SetOtp(main, "otpauth://totp/?secret=JBSWY3DPEHPK3PXP&digits=6&period=30&algorithm=SHA1"))),
+            Case("set a one-time code with a lowercase padded secret", gen("kdbx41"), listOf(CompanionOp.SetOtp(main, "otpauth://totp/?secret=jbswy3dpehpk3pxp===="))),
+            Case("set, then remove a one-time code", gen("kdbx41"), listOf(CompanionOp.SetOtp(main, "otpauth://totp/?secret=JBSWY3DPEHPK3PXP"), CompanionOp.RemoveOtp(main))),
             Case("delete with the bin missing", gen("bin-missing"), listOf(CompanionOp.Delete(ReplayInputs.OTHER))),
             Case("delete with the bin dangling", gen("bin-dangling"), listOf(CompanionOp.Delete(ReplayInputs.OTHER))),
             Case("delete with the bin off", gen("bin-off"), listOf(CompanionOp.Delete(ReplayInputs.OTHER))),
@@ -148,7 +152,7 @@ class KeePass2DifferentialEditingTest {
 
     // One edit, one add and one delete on every fixture, on the first eligible entry; on the
     // plugin-data fixture also the edits that trim history by count and by size, compared with the
-    // history in full.
+    // history in full; on the one-time code fixture a set over an otp link and a removal.
     private fun fixtureCases(fixtures: List<VaultFile>, inputXml: Map<String, KeePassXml>): List<Case> = fixtures.flatMap { f ->
         val xml = inputXml.getValue(f.name)
         val trimTitles = listOf(KeePass2XmlExportDiffTest.THREE_BACKUPS, KeePass2XmlExportDiffTest.SIZE_LIMIT)
@@ -161,6 +165,10 @@ class KeePass2DifferentialEditingTest {
             xml.entryByTitle(hash(KeePass2XmlExportDiffTest.THREE_BACKUPS))?.let { e ->
                 Case("${f.name} edit trims history by count", f, listOf(CompanionOp.Edit(e, "Password", "three-4")), kashPassHistory = e to 3)
             },
+            xml.entryByTitle(hash("Two different keys"))?.let { e ->
+                Case("${f.name} set a one-time code over an otp link", f, listOf(CompanionOp.SetOtp(e, "otpauth://totp/?secret=MZXW6YTBOI&period=45")))
+            },
+            xml.entryByTitle(hash("Hex before Base32"))?.let { e -> Case("${f.name} remove a one-time code", f, listOf(CompanionOp.RemoveOtp(e))) },
             xml.entryByTitle(hash(KeePass2XmlExportDiffTest.SIZE_LIMIT))?.let { e ->
                 Case(
                     "${f.name} edit trims history by size", f, listOf(CompanionOp.Edit(e, "Password", "size-2")), kashPassHistory = e to 1,

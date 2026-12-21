@@ -9,6 +9,8 @@ import org.onekash.kashpass.vault.doc.ProtectedText
 import org.onekash.kashpass.vault.doc.UniqueIds
 import org.onekash.kashpass.vault.doc.Uuids
 import org.onekash.kashpass.vault.doc.VaultDocument
+import org.onekash.kashpass.vault.otp.OtpKey
+import org.onekash.kashpass.vault.otp.OtpReading
 
 /**
  * The browsable, searchable view of an unlocked vault, built once per unlock.
@@ -25,6 +27,10 @@ import org.onekash.kashpass.vault.doc.VaultDocument
  * Standard fields are masked and searched by a fixed protection, password only, whatever the
  * file's MemoryProtection says: a title, user name, URL or notes stored protected is shown and
  * searched, and a password stored in clear is masked. A custom field keeps its own protection.
+ *
+ * Details show the one-time code key fields an entry's code comes from ([OtpKey.read]) as one
+ * masked key line after the other fields ([FieldKind.OTP_KEY]) and leave out the fields it stands
+ * for; search covers them like any custom field. Fields that give no code stay listed.
  */
 class VaultIndex private constructor(
     private val items: List<Item>,
@@ -159,6 +165,7 @@ class VaultIndex private constructor(
             val id = entryIds.next(entry.uuid ?: Uuids.ZERO)
             val custom = fields.filterKeys { it !in STANDARD }
             val groupName = group?.name
+            val details = details(id, title, groupName, fields, custom, entry)
             val row = EntryRow(
                 id = id,
                 title = title,
@@ -166,6 +173,7 @@ class VaultIndex private constructor(
                 groupName = groupName,
                 inRecycleBin = recycled,
                 expiry = entry.expiry,
+                hasCode = details.oneTimeCode is OtpReading.Code,
             )
             // Enforces the secret rule in the class KDoc: standard fields other than the password
             // by their text, custom fields by their plain values only.
@@ -183,7 +191,7 @@ class VaultIndex private constructor(
                 }
                 fields["Notes"]?.let(::text)?.let { add(Indexed(MatchSource.NOTES, null, it)) }
             }.filter { it.text.isNotEmpty() }
-            return Item(row, groupId.takeIf { group != null }, indexed, details(id, title, groupName, fields, custom, entry))
+            return Item(row, groupId.takeIf { group != null }, indexed, details)
         }
 
         private fun details(
@@ -194,16 +202,21 @@ class VaultIndex private constructor(
             custom: Map<String, FieldText>,
             entry: EntryView,
         ): EntryDetails {
+            val otp = OtpKey.read(fields)
+            val code = otp as? OtpReading.Code
+            val folded = code?.foldedFields.orEmpty()
             val list = buildList {
                 standard("UserName", FieldKind.USER_NAME, fields["UserName"])
                 standard("Password", FieldKind.PASSWORD, fields["Password"])
                 standard("URL", FieldKind.URL, fields["URL"])
-                for ((name, value) in custom) add(EntryField(name, FieldKind.CUSTOM, value.toFieldValue()))
+                for ((name, value) in custom) if (name !in folded) add(EntryField(name, FieldKind.CUSTOM, value.toFieldValue()))
                 standard("Notes", FieldKind.NOTES, fields["Notes"])
+                if (code != null) add(EntryField(code.keyField, FieldKind.OTP_KEY, FieldValue.Protected(code.keyText)))
             }
             return EntryDetails(
                 id, title, groupName, list, entry.attachmentNames,
                 created = entry.created, modified = entry.modified, expiry = entry.expiry, tags = entry.tags,
+                oneTimeCode = otp, customNames = custom.keys.toList(),
             )
         }
 

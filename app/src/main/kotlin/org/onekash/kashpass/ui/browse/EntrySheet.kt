@@ -20,6 +20,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -50,6 +51,7 @@ import org.onekash.kashpass.R
 import org.onekash.kashpass.vault.index.EntryDetails
 import org.onekash.kashpass.vault.index.EntryField
 import org.onekash.kashpass.vault.index.FieldKind
+import org.onekash.kashpass.vault.otp.OtpReading
 
 /** Shown in place of a protected value; the same length for every value, so it hides the length. */
 private const val MASK = "••••••••"
@@ -65,8 +67,15 @@ private const val MASK = "••••••••"
  * names a field, an inline confirm under it copies through [onConfirmCopy] or closes through
  * [onCancelCopy]. A plain URL that [WebLink] accepts gets an open button; [onOpenUrl] returns
  * false when no app opens it. Tapping a tag calls [onTag]. Times are worded relative to [now] in
- * [zone]. [EntrySheetTest] covers expiry, tags, the open button, references, the confirm and the
- * footer.
+ * [zone]. An entry with a one-time code gets a [OneTimeCodeRow] after the password, ticking on
+ * [codeClock], with its codes hidden until [codeRevealed]; its eye calls [onToggleCodeReveal] and
+ * its copy goes to [onCopyCode] with the current code and the snackbar messages. The one-time
+ * code key line comes after the other fields.
+ * An entry whose one-time code fields give no code gets a [NoCodeLine] under its fields. While
+ * [codeSetUpBanner] is true, a banner above the code row asks for a code on the site;
+ * [onDismissCodeSetUp] hides it.
+ * [EntrySheetTest] covers expiry, tags, the open button, references, the confirm, the code row and
+ * the footer.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,6 +95,13 @@ fun EntrySheet(
     zone: ZoneId = ZoneId.systemDefault(),
     onOpenUrl: ((String) -> Boolean)? = null,
     onTag: ((String) -> Unit)? = null,
+    codeClock: () -> Long = System::currentTimeMillis,
+    manualTime: Boolean = false,
+    onCopyCode: (code: String, copied: String, failed: String) -> Unit = { _, _, _ -> },
+    codeSetUpBanner: Boolean = false,
+    onDismissCodeSetUp: () -> Unit = {},
+    codeRevealed: Boolean = false,
+    onToggleCodeReveal: () -> Unit = {},
 ) {
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -137,7 +153,23 @@ fun EntrySheet(
                         }
                     }
                 }
-                for (field in details.fields) {
+                val reading = details.oneTimeCode
+                val codeCopied = stringResource(R.string.otp_copied)
+                val codeFailed = stringResource(R.string.otp_copy_failed)
+                // The code row follows the user name and password, before the other fields; at
+                // the end when the entry has no other field (details built without a key line).
+                val codeAt = details.fields.indexOfFirst { it.kind != FieldKind.USER_NAME && it.kind != FieldKind.PASSWORD }
+                    .let { if (it < 0) details.fields.size else it }
+                val codeRow: @Composable () -> Unit = {
+                    if (reading is OtpReading.Code) {
+                        if (codeSetUpBanner) SetUpBanner(onDismissCodeSetUp)
+                        OneTimeCodeRow(reading, codeClock, manualTime, codeRevealed, onToggleCodeReveal) { code ->
+                            onCopyCode(code, codeCopied, codeFailed)
+                        }
+                    }
+                }
+                for ((i, field) in details.fields.withIndex()) {
+                    if (i == codeAt) codeRow()
                     val label = field.label()
                     val copied = stringResource(R.string.entry_copied, label)
                     val failed = stringResource(R.string.entry_copy_failed, label)
@@ -171,6 +203,8 @@ fun EntrySheet(
                         )
                     }
                 }
+                if (codeAt == details.fields.size) codeRow()
+                if (reading is OtpReading.NoCode) NoCodeLine(reading.reason)
                 if (details.attachmentNames.isNotEmpty()) {
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
                     Text(
@@ -294,4 +328,28 @@ private fun EntryField.label(): String = when (kind) {
     FieldKind.URL -> stringResource(R.string.field_url)
     FieldKind.NOTES -> stringResource(R.string.field_notes)
     FieldKind.CUSTOM -> name
+    FieldKind.OTP_KEY -> stringResource(R.string.field_otp_key)
+}
+
+// Shown after a save that set up the entry's one-time code: the site turns on two-step
+// verification only once it accepts a code.
+@Composable
+private fun SetUpBanner(onDismiss: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp)) {
+            Text(
+                stringResource(R.string.otp_setup_banner),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.weight(1f).padding(vertical = 12.dp),
+            )
+            IconButton(onClick = onDismiss) {
+                Icon(painterResource(R.drawable.ic_close), stringResource(R.string.browse_dismiss))
+            }
+        }
+    }
 }

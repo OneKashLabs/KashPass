@@ -1,6 +1,8 @@
 package org.onekash.kashpass
 
 import android.app.Application
+import androidx.camera.camera2.Camera2Config
+import androidx.camera.core.CameraXConfig
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.StrictMode
@@ -39,8 +41,18 @@ import org.onekash.kashpass.vault.save.VaultSaving
 import org.onekash.kashpass.vault.open.VaultOpener
 import org.onekash.kashpass.vault.open.VaultOpening
 
-/** Holds the app's single object graph, wired by hand (no DI framework). */
-class KashPassApp : Application() {
+/**
+ * Holds the app's single object graph, wired by hand (no DI framework), and gives CameraX its
+ * configuration in place of the manifest service the merged manifest removes.
+ */
+class KashPassApp : Application(), CameraXConfig.Provider {
+
+    // CameraX logs only errors; its frames and results never reach the log.
+    override fun getCameraXConfig(): CameraXConfig =
+        CameraXConfig.Builder.fromConfig(Camera2Config.defaultConfig())
+            // allowed: a log level constant; nothing is logged here
+            .setMinimumLoggingLevel(android.util.Log.ERROR)
+            .build()
 
     lateinit var graph: AppGraph
         private set

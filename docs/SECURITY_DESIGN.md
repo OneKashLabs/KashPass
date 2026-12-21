@@ -20,8 +20,9 @@ units of KeePass 2's default work (`KdfPolicyTest`, `KdfEngineTest`, `BaselineCo
 
 ## Why the KDBX and crypto code is KashPass's own
 
-AES, SHA-256, SHA-512, compression and random numbers come from Android's built-in providers. The
-KDBX container, Argon2, BLAKE2b, ChaCha20, Salsa20 and HMAC are KashPass's own code, with no
+AES, SHA-1, SHA-256, SHA-512, compression and random numbers come from Android's built-in providers.
+The KDBX container, Argon2, BLAKE2b, ChaCha20, Salsa20, HMAC and the one-time code generator are
+KashPass's own code, with no
 third-party library, because:
 
 - The header is read once, from the bytes that are then decoded, so the settings KashPass checks,
@@ -54,6 +55,7 @@ No other project uses this code, and it has had no outside security review.
 | Salsa20, inner stream | KashPass | eSTREAM and KeePass 2 self-test vectors (`Salsa20Test`) |
 | HMAC-SHA-256 | KashPass, over Android's SHA-256 | RFC 4231 test cases 1 to 7 (`PrimitiveVectorsTest`); equal to the platform HMAC on random input (`HmacSha256Test`) |
 | SHA-256, SHA-512 | Android | FIPS 180-4 example messages (`PrimitiveVectorsTest`) |
+| One-time codes: HMAC-SHA-1, -256, -512 and TOTP | KashPass, over Android's SHA-1, SHA-256 and SHA-512 | RFC 2202 and RFC 4231 HMAC cases, RFC 6238 appendix B (`TotpTest`, `PrimitiveVectorsTest`); KeePass 2's `{TIMEOTP}` on a fixture with each key encoding and setting (`KeePass2TotpTest`) |
 | BLAKE2b | KashPass | RFC 7693 appendix A and Python's hashlib (`Blake2bTest`) |
 | Argon2d, Argon2id | KashPass | RFC 9106 vectors, 820 cases from the Argon2 reference implementation, and the KeePass 2 test vaults (`KdfEngineTest`, `FixtureContentTest`) |
 | gzip | KashPass framing, Android's zlib | `GzipReaderTest`, `GzipWriterTest` |

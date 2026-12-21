@@ -153,6 +153,11 @@ fun BrowseScreen(
     onTurnOnBiometric: () -> Unit = {},
     onDismissOffer: () -> Unit = {},
     onOfferShown: () -> Unit = {},
+    onCopyCode: (String) -> Boolean = { false },
+    /** True when the phone's automatic time is off, for the code row's hint. */
+    manualTime: Boolean = false,
+    onDismissCodeSetUp: () -> Unit = {},
+    onToggleCodeReveal: () -> Unit = {},
 ) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -336,6 +341,15 @@ fun BrowseScreen(
             now = state.now,
             onOpenUrl = onOpenUrl,
             onTag = onSearchTag,
+            manualTime = manualTime,
+            codeSetUpBanner = state.codeSetUpBanner,
+            onDismissCodeSetUp = onDismissCodeSetUp,
+            codeRevealed = state.codeRevealed,
+            onToggleCodeReveal = onToggleCodeReveal,
+            onCopyCode = { code, copied, failed ->
+                val message = if (onCopyCode(code)) copied else failed
+                scope.launch { snackbar.showMessage(message, dismiss) }
+            },
         )
     }
 }
@@ -608,12 +622,23 @@ private fun EntryRowItem(
     ListItem(
         leadingContent = { Initial(row.title) },
         headlineContent = {
-            Text(
-                inPlace(title, MatchSource.TITLE),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textDecoration = if (expired) TextDecoration.LineThrough else null,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    inPlace(title, MatchSource.TITLE),
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textDecoration = if (expired) TextDecoration.LineThrough else null,
+                )
+                if (row.hasCode) {
+                    Icon(
+                        painterResource(R.drawable.ic_schedule),
+                        stringResource(R.string.otp_has_code),
+                        modifier = Modifier.padding(start = 6.dp).size(16.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
         },
         supportingContent = secondLine?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
         modifier = Modifier.clickable { onOpen(row.id) }.then(actions),

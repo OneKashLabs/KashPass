@@ -52,6 +52,21 @@ internal sealed interface CompanionOp {
         override val line get() = listOf("delete-custom-data", entry, KeePass2Report.escape(key)).joinToString("\t")
     }
 
+    /**
+     * Sets up a one-time code on [entry] from [link], an `otpauth://totp/` link with no label, so
+     * neither side changes the title or user name. KeePass 2 imports it as its OTP import does,
+     * then the user deletes the settings fields holding the defaults and the older key fields in
+     * the entry dialog.
+     */
+    data class SetOtp(val entry: String, val link: String) : CompanionOp {
+        override val line get() = listOf("set-otp", entry, KeePass2Report.escape(link)).joinToString("\t")
+    }
+
+    /** Deletes every one-time code key and settings field of [entry] in the entry dialog. */
+    data class RemoveOtp(val entry: String) : CompanionOp {
+        override val line get() = listOf("remove-otp", entry).joinToString("\t")
+    }
+
     companion object {
         val STANDARD = listOf("Title", "UserName", "Password", "URL", "Notes")
 
