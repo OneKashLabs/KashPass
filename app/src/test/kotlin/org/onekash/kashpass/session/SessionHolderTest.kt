@@ -1,5 +1,7 @@
 package org.onekash.kashpass.session
 
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import java.time.Instant
@@ -110,6 +112,9 @@ class SessionHolderTest {
         val graph = ApplicationProvider.getApplicationContext<KashPassApp>().graph
         val clipboard = ApplicationProvider.getApplicationContext<android.content.Context>().getSystemService(android.content.ClipboardManager::class.java)
         graph.inForeground = true
+        // Robolectric's uptime stands still near zero, so a copy that takes longer than that before
+        // the lock would count as made before the phone started.
+        ShadowSystemClock.advanceBy(Duration.ofHours(1))
         graph.clipboard.copy("b@nk-p4ss")
         graph.sessions.lock()
         assertEquals(null, clipboard.primaryClip?.getItemAt(0)?.text)

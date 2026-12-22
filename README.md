@@ -105,6 +105,8 @@ decoded by ZXing, which has no dependencies.
   has stopped KashPass by then, as soon as it runs again. If KashPass is in the background then,
   the clear removes whatever the clipboard holds, including text from another app.
 - Adds, edits and deletes entries.
+- Generates passwords: 8 to 64 characters, or 3 to 10 words from EFF's long word list. It shows how
+  strong the result is and remembers the options, never the password.
 - Shows one-time codes (TOTP) from KeePass 2's TimeOtp fields or an `otpauth://` link in the
   `otp` field, with the next code under it. Codes stay hidden until you tap the eye; copy works
   while they are hidden.

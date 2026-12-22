@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -129,7 +130,7 @@ const val OTP_KEY_ICON_TAG = "otp_key_icon"
 
 // The button's text names it, so the icon is not read.
 @Composable
-private fun ButtonIcon(icon: Int, tag: String) {
+internal fun ButtonIcon(icon: Int, tag: String = "") {
     Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize).testTag(tag))
     Spacer(Modifier.width(ButtonDefaults.IconSpacing))
 }
@@ -210,9 +211,11 @@ private fun linkFor(issuer: String?, account: String?): String? = when {
 }
 
 @Composable
-private fun Note(text: String, error: Boolean = false) {
+internal fun Note(text: String, error: Boolean = false, modifier: Modifier = Modifier, align: TextAlign? = null) {
     Text(
         text,
+        modifier = modifier,
+        textAlign = align,
         style = MaterialTheme.typography.bodySmall,
         color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
     )

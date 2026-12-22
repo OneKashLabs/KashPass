@@ -20,6 +20,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.onekash.kashpass.ui.browse.BrowseViewModel
+import org.onekash.kashpass.testing.FakeGeneratorOptionsStore
 import org.onekash.kashpass.ui.edit.EditorViewModel
 import org.onekash.kashpass.vault.index.Chip
 import org.onekash.kashpass.vault.open.OpenResult
@@ -81,7 +82,7 @@ class LockDuringFileReadTest {
     @Test
     fun `a lock while the editor re-reads a file another device changed`() = runTest(main) {
         val coordinator = coordinator()
-        val editor = EditorViewModel(sessions, coordinator, { Instant.now() }, main)
+        val editor = EditorViewModel(sessions, coordinator, FakeGeneratorOptionsStore(), { Instant.now() }, main)
         val id = sessions.current.value!!.session.index.rows(Chip.All, "").first().id
         // Another device saved: the file differs from the one the session opened.
         storage.put(TestVaults.LOCATION, TestVaults.browserVault(aesRounds = 1_000UL))

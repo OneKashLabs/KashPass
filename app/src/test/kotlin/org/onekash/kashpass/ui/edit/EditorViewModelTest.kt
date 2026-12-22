@@ -1,37 +1,42 @@
 package org.onekash.kashpass.ui.edit
 
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import java.time.Instant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import org.onekash.kashpass.vault.otp.OtpInput
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import org.junit.runner.RunWith
 import org.onekash.kashpass.session.SaveCoordinator
 import org.onekash.kashpass.session.SessionHolder
 import org.onekash.kashpass.session.Unlocked
+import org.onekash.kashpass.testing.FakeGeneratorOptionsStore
 import org.onekash.kashpass.vault.edit.EntryEdits
+import org.onekash.kashpass.vault.generate.CharacterSet
+import org.onekash.kashpass.vault.generate.GeneratorKind
+import org.onekash.kashpass.vault.generate.GeneratorOptions
 import org.onekash.kashpass.vault.index.Chip
 import org.onekash.kashpass.vault.open.OpenResult
 import org.onekash.kashpass.vault.open.RefreshResult
+import org.onekash.kashpass.vault.otp.OtpInput
 import org.onekash.kashpass.vault.save.SaveResult
 import org.onekash.kashpass.vault.storage.StorageFailure
 import org.onekash.kashpass.vault.storage.Writability
@@ -48,6 +53,7 @@ class EditorViewModelTest {
     private val sessions = SessionHolder()
     private val saver = FakeVaultSaver()
     private val opener = FakeVaultOpener()
+    private val generatorOptions = FakeGeneratorOptionsStore()
     private val now = Instant.parse("2026-10-20T12:00:00Z")
     private lateinit var unlocked: Unlocked
     private lateinit var vm: EditorViewModel
@@ -60,7 +66,7 @@ class EditorViewModelTest {
         unlocked = Unlocked(TestVaults.LOCATION, opened.session, opened.kdf, false)
         sessions.set(unlocked)
         coordinator = SaveCoordinator(sessions, saver, opener, CoroutineScope(SupervisorJob() + dispatcher), compute = dispatcher)
-        vm = EditorViewModel(sessions, coordinator, { now }, dispatcher)
+        vm = EditorViewModel(sessions, coordinator, generatorOptions, { now }, dispatcher)
     }
 
     @After
@@ -71,37 +77,377 @@ class EditorViewModelTest {
     private fun id(title: String) = rows().first { it.title == title }.id
 
     @Test
-    fun `adding starts with the default user name, a generated password and the chip's group`() = runTest(dispatcher) {
+    fun `adding starts with the default user name, an empty password and the chip's group`() = runTest(dispatcher) {
         val email = (sessions.current.value!!.session.index.chips.first { it is Chip.Group && it.label.contains("Email") } as Chip.Group).id
         vm.startAdd(email)
         advanceUntilIdle()
         val state = vm.state.value!!
         assertTrue(state.adding)
         assertEquals(email, state.groupId)
-        assertEquals(20, vm.password.text.length)
-        assertTrue(vm.password.text.all { it.isLetterOrDigit() })
+        assertEquals("", text())
+        assertEquals(GeneratorState(), state.generator)
         assertTrue("the recycle bin is never offered", state.groups.none { it.label == "Recycle Bin" })
         vm.startAdd("no-such-group")
         advanceUntilIdle()
         assertNull(vm.state.value!!.groupId)
     }
 
+    private fun text() = vm.password.text.toString()
+
+    private fun generator() = vm.state.value!!.generator
+
+    // Types into the field as the keyboard does; the screen then reports the change.
+    private fun type(value: String) {
+        vm.password.setTextAndPlaceCursorAtEnd(value)
+        vm.passwordChanged()
+    }
+
     @Test
-    fun `generate uses the chosen length and symbols, and the settings reset with the editor`() = runTest(dispatcher) {
+    fun `generate fills an empty field by the options last used, shows it and offers Copy without Undo`() = runTest(dispatcher) {
+        generatorOptions.stored = GeneratorOptions(length = 12, sets = setOf(CharacterSet.DIGITS))
         vm.startAdd(null)
         advanceUntilIdle()
-        vm.setLength(12)
-        vm.setSymbols(true)
         vm.generate()
-        assertEquals(12, vm.password.text.length)
-        vm.setLength(100)
-        assertEquals(64, vm.state.value!!.length)
-        vm.close()
-        assertEquals("", vm.password.text.toString())
+        val first = text()
+        assertTrue(first, first.matches(Regex("[0-9]{12}")))
+        assertEquals(GeneratorState(generatorOptions.stored, shown = true, canCopy = true), generator())
+        vm.generate()
+        assertNotEquals(first, text())
+        assertFalse("there was no old password", generator().canUndo)
+    }
+
+    @Test
+    fun `opening the options or changing one leaves a saved or typed password alone`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.toggleOptions()
+        vm.setOptions { withLength(40) }
+        vm.setOptions { toggling(CharacterSet.SYMBOLS) }
+        vm.setOptions { copy(kind = GeneratorKind.WORDS) }
+        assertEquals("router-pass", text())
+        assertTrue(generator().open)
+        assertFalse(generator().shown)
+        assertFalse(generator().canCopy || generator().canUndo)
+        type("typed by hand")
+        vm.setOptions { withWords(7) }
+        assertEquals("typed by hand", text())
+        assertEquals("nothing was generated, so nothing is remembered", emptyList<GeneratorOptions>(), generatorOptions.writes)
+    }
+
+    @Test
+    fun `after generating, each option change makes a new password until a hand edit`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.generate()
+        vm.setOptions { withLength(30) }
+        assertEquals(30, text().length)
+        val made = text()
+        vm.setOptions { withLength(30) }
+        assertEquals("the value it has already", made, text())
+        type(made + "x")
+        vm.setOptions { withLength(12) }
+        assertEquals(made + "x", text())
+        assertTrue("Copy and Undo stay", generator().canCopy && generator().canUndo)
+    }
+
+    @Test
+    fun `an option tapped right after typing keeps the typed text`() = runTest(dispatcher) {
         vm.startAdd(null)
         advanceUntilIdle()
-        assertEquals(20, vm.state.value!!.length)
-        assertFalse(vm.state.value!!.symbols)
+        vm.generate()
+        // The screen has not reported this edit yet.
+        vm.password.edit { append("x") }
+        val edited = text()
+        vm.setOptions { withLength(12) }
+        assertEquals(edited, text())
+    }
+
+    @Test
+    fun `Undo brings back each password that was replaced, hidden, and the editor is unchanged again`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.toggleOptions()
+        vm.generate()
+        vm.generate()
+        type("typed after")
+        vm.generate()
+        vm.undoGenerate()
+        assertEquals("typed after", text())
+        assertTrue("the saved one is next", generator().canUndo)
+        vm.undoGenerate()
+        assertEquals("router-pass", text())
+        val state = generator()
+        assertFalse(state.open || state.shown || state.canCopy || state.canUndo)
+        vm.setOptions { withLength(12) }
+        assertEquals("the old password is not a generated one", "router-pass", text())
+        vm.requestClose()
+        assertNull(vm.state.value)
+    }
+
+    @Test
+    fun `generating after emptying the field brings back the saved password on Undo`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        type("")
+        vm.generate()
+        assertTrue(generator().canUndo)
+        vm.undoGenerate()
+        assertEquals("router-pass", text())
+    }
+
+    @Test
+    fun `a new entry offers Undo only for a password edited by hand, and no Copy once emptied`() = runTest(dispatcher) {
+        vm.startAdd(null)
+        advanceUntilIdle()
+        vm.generate()
+        type("")
+        assertFalse(generator().canCopy)
+        type("mine")
+        vm.generate()
+        vm.undoGenerate()
+        assertEquals("mine", text())
+        vm.generate()
+        val edited = text() + "!"
+        type(edited)
+        vm.generate()
+        vm.undoGenerate()
+        assertEquals(edited, text())
+        vm.undoGenerate()
+        assertEquals("mine", text())
+        assertFalse(generator().canUndo)
+    }
+
+    @Test
+    fun `a copied password is not replaced by an option change, and Undo brings it back`() = runTest(dispatcher) {
+        vm.startAdd(null)
+        advanceUntilIdle()
+        vm.generate()
+        vm.copyPassword { true }
+        val copied = text()
+        vm.setOptions { withLength(30) }
+        assertEquals("it may be on a site by now", copied, text())
+        vm.generate()
+        assertEquals(30, text().length)
+        assertTrue(generator().canUndo)
+        vm.undoGenerate()
+        assertEquals(copied, text())
+    }
+
+    @Test
+    fun `a copied password stays kept after an edit is undone by hand, a failed second Copy, or emptying the field`() = runTest(dispatcher) {
+        val after = listOf<(String) -> Unit>(
+            { copied ->
+                type(copied + "x")
+                type(copied)
+            },
+            { vm.copyPassword { false } },
+            { type("") },
+        )
+        for (change in after) {
+            vm.startAdd(null)
+            advanceUntilIdle()
+            vm.generate()
+            vm.copyPassword { true }
+            val copied = text()
+            change(copied)
+            vm.generate()
+            vm.undoGenerate()
+            assertEquals(copied, text())
+            vm.close()
+        }
+    }
+
+    @Test
+    fun `whatever Copy took last can be brought back after the next generate`() = runTest(dispatcher) {
+        // An edited password copied, then cleared; one brought back by Undo, then cleared; one
+        // typed over.
+        val sequences = listOf<() -> String>(
+            {
+                type(text() + "!")
+                vm.copyPassword { true }
+                text().also { type("") }
+            },
+            {
+                vm.copyPassword { true }
+                val copied = text()
+                vm.generate()
+                vm.undoGenerate()
+                type("")
+                copied
+            },
+            {
+                vm.copyPassword { true }
+                text().also { type("typed over") }
+            },
+        )
+        for (sequence in sequences) for (start in listOf({ vm.startAdd(null) }, { vm.startEdit(id("Router")) })) {
+            start()
+            advanceUntilIdle()
+            vm.generate()
+            val copied = sequence()
+            vm.generate()
+            val back = mutableListOf<String>()
+            while (generator().canUndo) {
+                vm.undoGenerate()
+                back += text()
+            }
+            assertTrue("$copied in $back", copied in back)
+            vm.close()
+        }
+    }
+
+    @Test
+    fun `while Reload runs the editor is disabled`() = runTest(dispatcher) {
+        saver.result = { vault, prepared -> SaveResult.Conflict(vault, prepared) }
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.setTitle("Router 2")
+        vm.save()
+        advanceUntilIdle()
+        opener.hold()
+        val reload = launch { coordinator.reload() }
+        runCurrent()
+        coordinator.clearProblem()
+        runCurrent()
+        assertTrue(vm.state.value!!.saving)
+        opener.release()
+        reload.join()
+        advanceUntilIdle()
+        assertFalse(vm.state.value!!.saving)
+    }
+
+    @Test
+    fun `while Save as copy runs the editor is disabled`() = runTest(dispatcher) {
+        saver.result = { vault, prepared -> SaveResult.NotReachable(vault, prepared) }
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.setTitle("Router 2")
+        vm.save()
+        advanceUntilIdle()
+        saver.hold()
+        val copy = launch { coordinator.saveCopy("content://fake/copy") }
+        runCurrent()
+        coordinator.clearProblem()
+        runCurrent()
+        assertTrue(vm.state.value!!.saving)
+        saver.release()
+        copy.join()
+        advanceUntilIdle()
+        assertFalse(vm.state.value!!.saving)
+    }
+
+    @Test
+    fun `while a Retry runs the editor is disabled, and a failed one enables it with the edits`() = runTest(dispatcher) {
+        saver.result = { vault, prepared -> SaveResult.NotReachable(vault, prepared) }
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.setTitle("Router 2")
+        vm.save()
+        advanceUntilIdle()
+        saver.hold()
+        coordinator.retry()
+        // The sheet is swiped away while the retry runs.
+        coordinator.clearProblem()
+        advanceUntilIdle()
+        assertTrue(vm.state.value!!.saving)
+        vm.generate()
+        assertEquals("router-pass", text())
+        saver.release()
+        advanceUntilIdle()
+        assertFalse(vm.state.value!!.saving)
+        assertEquals("Router 2", vm.state.value!!.title)
+    }
+
+    @Test
+    fun `Copy copies the field, reads copied until the password changes, and can be pressed again`() = runTest(dispatcher) {
+        val copies = mutableListOf<String>()
+        val copy = { value: String -> copies.add(value) }
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.generate()
+        vm.copyPassword(copy)
+        vm.copyPassword(copy)
+        assertEquals(listOf(text(), text()), copies)
+        assertEquals(PasswordCopy.COPIED, generator().copyResult)
+        // The field reports itself again after a rotation, with the same text.
+        vm.passwordChanged()
+        assertEquals(PasswordCopy.COPIED, generator().copyResult)
+        type(text() + "x")
+        assertEquals(PasswordCopy.NONE, generator().copyResult)
+        vm.copyPassword { false }
+        assertEquals(PasswordCopy.FAILED, generator().copyResult)
+        vm.generate()
+        assertEquals(PasswordCopy.NONE, generator().copyResult)
+        vm.copyPassword(copy)
+        vm.undoGenerate()
+        assertEquals(PasswordCopy.NONE, generator().copyResult)
+    }
+
+    @Test
+    fun `the options are remembered when a password is made with them`() = runTest(dispatcher) {
+        vm.startAdd(null)
+        advanceUntilIdle()
+        vm.setOptions { withLength(12) }
+        vm.generate()
+        vm.setOptions { withLength(100) }
+        assertEquals(listOf(12, 64), generatorOptions.writes.map { it.length })
+        vm.close()
+        vm.startAdd(null)
+        advanceUntilIdle()
+        assertEquals(64, generator().options.length)
+        assertEquals("", text())
+    }
+
+    @Test
+    fun `a refused save keeps Copy and Undo, and nothing changes the password while it runs`() = runTest(dispatcher) {
+        saver.result = { vault, _ -> SaveResult.NotWritable(vault, Writability.NO_WRITE_GRANT) }
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.generate()
+        vm.copyPassword { true }
+        val before = generator()
+        val made = text()
+        vm.save()
+        vm.generate()
+        vm.setOptions { withLength(12) }
+        vm.undoGenerate()
+        vm.copyPassword { error("copied while saving") }
+        assertEquals(made, text())
+        advanceUntilIdle()
+        assertNotNull(vm.state.value!!.problem)
+        assertEquals(before, generator())
+        vm.undoGenerate()
+        assertEquals("router-pass", text())
+    }
+
+    @Test
+    fun `closing and locking wipe the passwords held for Copy and Undo`() = runTest(dispatcher) {
+        for (end in listOf({ vm.close() }, { sessions.lock() })) {
+            vm.startEdit(id("Router"))
+            advanceUntilIdle()
+            vm.generate()
+            vm.copyPassword { true }
+            assertTrue(vm.holdsPasswords)
+            end()
+            advanceUntilIdle()
+            assertNull(vm.state.value)
+            assertFalse(vm.holdsPasswords)
+        }
+    }
+
+    @Test
+    fun `the eye shows and hides the password, and a new edit starts hidden`() = runTest(dispatcher) {
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        vm.toggleShown()
+        assertTrue(generator().shown)
+        vm.toggleShown()
+        assertFalse(generator().shown)
+        vm.toggleShown()
+        vm.close()
+        vm.startEdit(id("Router"))
+        advanceUntilIdle()
+        assertFalse(generator().shown)
     }
 
     @Test

@@ -64,14 +64,12 @@ class EntryEditorTest {
                         onSwitch = { calls += "switch:$it" },
                         onUndoRemove = { calls += "undo" },
                     ),
+                    passwordActions = PasswordActions(onGenerate = { calls += "generate" }, onToggleShown = { calls += "shown" }, onToggleOptions = { calls += "options" }),
                     onTitle = { calls += "title:$it" },
                     onUserName = {},
                     onUrl = {},
                     onNotes = {},
                     onGroup = { calls += "group:$it" },
-                    onLength = {},
-                    onSymbols = { calls += "symbols:$it" },
-                    onGenerate = { calls += "generate" },
                     onSave = { calls += "save" },
                     onClose = { calls += "close" },
                 )
@@ -108,7 +106,7 @@ class EntryEditorTest {
     @Test
     fun `an entry with a code shows its settings with Replace, the switch turns it off, then Undo`() {
         var state by mutableStateOf(editing().copy(otp = OtpEditorState(current = OtpSummary(6, 30), hasKeyFields = true)))
-        rule.setContent { KashPassTheme { EntryEditor(state, password, otpKey, OtpSectionActions(onEnterKey = { calls += "key" }, onSwitch = { calls += "switch:$it" }, onUndoRemove = { calls += "undo" }), {}, {}, {}, {}, {}, {}, {}, {}, { calls += "save" }, {}) } }
+        rule.setContent { KashPassTheme { EntryEditor(state, password, otpKey, OtpSectionActions(onEnterKey = { calls += "key" }, onSwitch = { calls += "switch:$it" }, onUndoRemove = { calls += "undo" }), PasswordActions(), {}, {}, {}, {}, {}, { calls += "save" }, {}) } }
         rule.onNodeWithText("Two-step verification (TOTP)").performScrollTo().assertIsOn()
         rule.onNodeWithText("One-time code · 6 digits · every 30 s").performScrollTo().assertExists()
         rule.onNodeWithText("Replace").performClick()
@@ -164,7 +162,7 @@ class EntryEditorTest {
     }
 
     private fun show2(state: () -> EditorUiState) {
-        rule.setContent { KashPassTheme { EntryEditor(state(), password, otpKey, OtpSectionActions(), {}, {}, {}, {}, {}, {}, {}, {}, { calls += "save" }, {}) } }
+        rule.setContent { KashPassTheme { EntryEditor(state(), password, otpKey, OtpSectionActions(), PasswordActions(), {}, {}, {}, {}, {}, { calls += "save" }, {}) } }
     }
 
     @Test
@@ -176,7 +174,7 @@ class EntryEditorTest {
         // text).
         rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password)).assertExists()
         rule.onNodeWithContentDescription("Show password").performClick()
-        rule.onNodeWithContentDescription("Hide password").assertExists()
+        assertEquals(listOf("shown"), calls)
         rule.onNodeWithText("https://bank").performScrollTo().assertExists()
         rule.onNodeWithText("notes").performScrollTo().assertExists()
         rule.onNodeWithText("Edit entry").assertExists()
@@ -191,12 +189,12 @@ class EntryEditorTest {
     }
 
     @Test
-    fun `generate, save and close reach their actions`() {
+    fun `the generator row, save and close reach their actions`() {
         show(editing())
-        rule.onNodeWithText("Generate").performClick()
+        rule.onNodeWithText("Generate password").performClick()
         rule.onNodeWithTag(SAVE_TAG).performClick()
         rule.onNodeWithContentDescription("Close without saving").performClick()
-        assertEquals(listOf("generate", "save", "close"), calls)
+        assertEquals(listOf("options", "save", "close"), calls)
     }
 
     @Test
@@ -208,9 +206,9 @@ class EntryEditorTest {
     }
 
     @Test
-    fun `the one-time code switch follows the password generator and comes before the URL`() {
-        show(editing())
-        val generate = rule.onNodeWithText("Generate").fetchSemanticsNode().boundsInRoot
+    fun `the one-time code switch follows the open generator options and comes before the URL`() {
+        show(editing().copy(generator = GeneratorState(open = true)))
+        val generate = rule.onNodeWithText("Very strong", substring = true).fetchSemanticsNode().boundsInRoot
         val switch = rule.onNodeWithText("Two-step verification (TOTP)").fetchSemanticsNode().boundsInRoot
         val url = rule.onNodeWithText("URL").fetchSemanticsNode().boundsInRoot
         assertTrue("the switch sits below the generator", generate.bottom <= switch.top)
@@ -225,7 +223,8 @@ class EntryEditorTest {
         assertTrue("Saving… sits above the form, in the top bar", saving.bottom <= title.top)
         rule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
         rule.onNodeWithTag(SAVE_TAG).assertDoesNotExist()
-        rule.onNodeWithText("Generate").assertIsNotEnabled()
+        rule.onNodeWithText("Generate password").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Show password").assertIsNotEnabled()
         rule.onNodeWithContentDescription("Close without saving").assertIsNotEnabled()
     }
 
@@ -251,7 +250,7 @@ class EntryEditorTest {
     fun `at 200 percent font size every field and action can be reached`() {
         show(EditorUiState(null, "T", "U", "https://u", "N", null, groups))
         rule.onNodeWithTag(SAVE_TAG).assertExists()
-        for (text in listOf("T", "U", "Generate", "Include symbols", "https://u", "N")) rule.onNodeWithText(text).performScrollTo().assertExists()
+        for (text in listOf("T", "U", "Generate password", "https://u", "N")) rule.onNodeWithText(text).performScrollTo().assertExists()
     }
 
 
@@ -269,8 +268,8 @@ class EntryEditorTest {
             KashPassTheme {
                 EntryEditor(
                     state = editing().copy(protectedKeys = setOf("Notes")), password = password,
-                    onTitle = {}, onUserName = {}, onUrl = {}, onNotes = {}, onGroup = {}, onLength = {}, onSymbols = {},
-                    onGenerate = {}, onSave = {}, onClose = {},
+                    onTitle = {}, onUserName = {}, onUrl = {}, onNotes = {}, onGroup = {},
+                    onSave = {}, onClose = {},
                 )
             }
         }

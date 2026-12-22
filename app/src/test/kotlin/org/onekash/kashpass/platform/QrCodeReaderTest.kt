@@ -44,6 +44,18 @@ class QrCodeReaderTest {
     }
 
     @Test
+    fun `a code behind a screen's pixel grid decodes, dark on light and light on dark`() {
+        for (invert in listOf(false, true)) {
+            val (bytes, size, stride) = luma(link, invert = invert)
+            for (y in 0 until size) for (x in 0 until size) {
+                val i = y * stride + x
+                if (x % 4 == 0 || y % 4 == 0) bytes[i] = ((bytes[i].toInt() and 0xFF) * 2 / 5).toByte()
+            }
+            assertEquals(link, QrCodeReader.decodeLuma(bytes, size, size, stride))
+        }
+    }
+
+    @Test
     fun `noise holds no code`() {
         val random = Random(7)
         val bytes = ByteArray(300 * 300).also(random::nextBytes)

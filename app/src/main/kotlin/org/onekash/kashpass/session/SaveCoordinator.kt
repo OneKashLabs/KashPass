@@ -317,11 +317,23 @@ class SaveCoordinator(
         val prepared = lastProblem?.prepared
         val unlocked = sessions.current.value
         if (prepared == null || retrying?.isActive == true) return scope.async { null }
-        return run(unlocked, unlocked?.session?.takeIf { it.isOpen }?.opened) { saver.retry(prepared) }.also { retrying = it }
+        resolvingState.value = true
+        return run(unlocked, unlocked?.session?.takeIf { it.isOpen }?.opened) { saver.retry(prepared) }.also {
+            retrying = it
+            it.invokeOnCompletion { resolvingState.value = false }
+        }
     }
 
     @Volatile
     private var retrying: Job? = null
+
+    private val resolvingState = MutableStateFlow(false)
+
+    /**
+     * True while a [retry], [saveCopy] or [reload] runs; each ends the edit whose save failed when
+     * it succeeds.
+     */
+    val resolving: StateFlow<Boolean> = resolvingState.asStateFlow()
 
     // A save, or a retry, through [perform]. [refused] is set at the call: a lock requested
     // after it doesn't refuse the save, which runs under the cover.
@@ -460,12 +472,15 @@ class SaveCoordinator(
             // Tracked, so a lock cancels it: the copy holds the vault's key while it verifies.
             val job = scope.async { saver.saveCopy(prepared, copyLocation) }
             track(job)
+            resolvingState.value = true
             return try {
                 job.await()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 CopyResult.Failed(copyLocation)
+            } finally {
+                resolvingState.value = false
             }
         }
     }
@@ -480,6 +495,15 @@ class SaveCoordinator(
      * a swap released the session during the reopen ([unlessLocked]).
      */
     suspend fun reload(): OpenResult? {
+        resolvingState.value = true
+        try {
+            return reopen()
+        } finally {
+            resolvingState.value = false
+        }
+    }
+
+    private suspend fun reopen(): OpenResult? {
         counted {
             commitPending()
             running.first { it.isEmpty() }

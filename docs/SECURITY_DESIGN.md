@@ -60,6 +60,7 @@ No other project uses this code, and it has had no outside security review.
 | Argon2d, Argon2id | KashPass | RFC 9106 vectors, 820 cases from the Argon2 reference implementation, and the KeePass 2 test vaults (`KdfEngineTest`, `FixtureContentTest`) |
 | gzip | KashPass framing, Android's zlib | `GzipReaderTest`, `GzipWriterTest` |
 | Random numbers | Android's `SecureRandom` | |
+| Generated passwords | KashPass, drawing from `SecureRandom` | Equal chances for each character, every chosen set present, and the formula for the shown bits against a full count of small cases (`PasswordGeneratorTest`, `GeneratorOptionsTest`); the word list against EFF's file (`WordListTest`) |
 
 The AES, SHA, HMAC, ChaCha20 and Salsa20 vectors run on the desktop JVM (`PrimitiveVectorsTest`)
 and on Conscrypt, Android's default provider, under Robolectric (`ConscryptPrimitivesTest`).
@@ -108,8 +109,9 @@ save, export, editing and merge tests, and `-Pkashpass.matrix` runs the older re
   back (`RoundTripProperties`, `EditSequenceProperties`).
 - `ArchitectureRulesTest` fails on `android.util.Log`, `println`, `java.net` or
   `openOutputStream(` in the app's code, and on a package that uses one it isn't allowed to.
-- `SecretLeakageTest` unlocks a vault, searches, reveals and copies a password and locks, then
-  checks logcat and every file in the app's data directory for the secrets.
+- `SecretLeakageTest` unlocks a vault, searches, reveals and copies a password, generates and
+  copies one in the editor and locks, then checks logcat and every file in the app's data
+  directory for the secrets.
 
 ## Build and release
 

@@ -24,6 +24,7 @@ import org.onekash.kashpass.vault.storage.UnlockKeyStore
 import org.onekash.kashpass.platform.ClipboardDeadlineStore
 import org.onekash.kashpass.platform.FileBackupStore
 import org.onekash.kashpass.platform.KeyFileAccess
+import org.onekash.kashpass.platform.PrefsGeneratorOptionsStore
 import org.onekash.kashpass.platform.PrefsSaveMarkerStore
 import org.onekash.kashpass.platform.PrefsVaultStateStore
 import org.onekash.kashpass.platform.ResolverUriGrants
@@ -104,6 +105,7 @@ class AppGraph(context: Context) {
 
     val sessions = SessionHolder()
     val state = PrefsVaultStateStore(context)
+    val generatorOptions = PrefsGeneratorOptionsStore(context)
     val biometrics = BiometricAvailability(context)
 
     /** Biometric unlock's sealed keys, in storage Android never backs up or transfers. */

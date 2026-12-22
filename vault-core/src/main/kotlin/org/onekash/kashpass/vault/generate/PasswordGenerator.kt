@@ -3,29 +3,42 @@ package org.onekash.kashpass.vault.generate
 import java.security.SecureRandom
 
 /**
- * Generates passwords: by default 20 characters drawn uniformly from upper case, lower case and
- * digits, with [SYMBOLS] as an option. Keeps no state; the caller wipes the returned array.
- * [PasswordGeneratorTest] pins the sets and the uniformity.
+ * Generates passwords from [GeneratorOptions]. Keeps no state; the caller wipes the returned
+ * array. Every draw is a [SecureRandom.nextInt], which rejects out-of-range draws instead of
+ * taking a modulo, so every choice is equally likely. [PasswordGeneratorTest] pins the sets, the
+ * words and the uniformity.
  */
 object PasswordGenerator {
 
-    const val DEFAULT_LENGTH = 20
-    const val MIN_LENGTH = 8
-    const val MAX_LENGTH = 64
+    fun generate(options: GeneratorOptions, random: SecureRandom = SecureRandom()): CharArray = when (options.kind) {
+        GeneratorKind.CHARACTERS -> characters(options, random)
+        GeneratorKind.WORDS -> words(options, random)
+    }
 
-    /** The optional special characters: no brackets of any kind, '-', '_' or space. */
-    const val SYMBOLS = "!\"#$%&'*+,./:;=?@\\^`|~"
+    // A draw that misses a chosen set is thrown away whole. Putting a character of the missing set
+    // into it would make some passwords likelier than others.
+    private fun characters(options: GeneratorOptions, random: SecureRandom): CharArray {
+        val alphabets = options.alphabets
+        val all = alphabets.joinToString("")
+        while (true) {
+            val draw = CharArray(options.length) { all[random.nextInt(all.length)] }
+            if (alphabets.all { set -> draw.any { it in set } }) return draw
+            draw.fill('\u0000')
+        }
+    }
 
-    private const val LETTERS_AND_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-
-    /**
-     * Returns a password of [length] characters ([MIN_LENGTH] to [MAX_LENGTH]). Each character is
-     * drawn independently with [SecureRandom.nextInt], which rejects out-of-range draws instead of
-     * taking a modulo, so every allowed character is equally likely.
-     */
-    fun generate(length: Int = DEFAULT_LENGTH, symbols: Boolean = false, random: SecureRandom = SecureRandom()): CharArray {
-        require(length in MIN_LENGTH..MAX_LENGTH) { "length must be $MIN_LENGTH to $MAX_LENGTH" }
-        val alphabet = if (symbols) LETTERS_AND_DIGITS + SYMBOLS else LETTERS_AND_DIGITS
-        return CharArray(length) { alphabet[random.nextInt(alphabet.length)] }
+    private fun words(options: GeneratorOptions, random: SecureRandom): CharArray {
+        val words = List(options.words) { WordList.words[random.nextInt(WordList.SIZE)] }
+        val numbered = if (options.addNumber) random.nextInt(words.size) else -1
+        val password = CharArray(words.sumOf { it.length } + words.size - 1 + if (options.addNumber) 1 else 0)
+        var at = 0
+        words.forEachIndexed { i, word ->
+            if (i > 0) password[at++] = options.separator.character
+            val start = at
+            for (c in word) password[at++] = c
+            if (options.capitalize) password[start] = password[start].uppercaseChar()
+            if (i == numbered) password[at++] = '0' + random.nextInt(10)
+        }
+        return password
     }
 }

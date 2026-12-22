@@ -21,6 +21,7 @@ Open and edit your KeePass vault on your phone. Changes save to the same file yo
 <li>Searches entries and copies fields</li>
 <li>Clears copied values after 30 seconds, later if Android has stopped KashPass</li>
 <li>Adds, edits and deletes entries, with history and recycle bin</li>
+<li>Generates passwords from characters or words</li>
 <li>Shows one-time codes (TOTP) and sets them up from a QR code or key</li>
 <li>Locks when the screen turns off or one minute after you leave the app</li>
 </ul>

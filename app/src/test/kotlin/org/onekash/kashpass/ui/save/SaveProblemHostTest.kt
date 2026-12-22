@@ -139,6 +139,17 @@ class SaveProblemHostTest {
     }
 
     @Test
+    fun `a Reload that can't read the file says so and keeps the edit`() {
+        conflict()
+        opener.reopenResult = { org.onekash.kashpass.vault.open.OpenResult.Unreadable(org.onekash.kashpass.vault.storage.StorageFailure.IO_FAILURE) }
+        show()
+        rule.onNodeWithText("Reload and lose my edits").performClick()
+        rule.waitUntil(5_000) { messages.isNotEmpty() || editorClosed > 0 }
+        assertEquals(listOf("Couldn't reload the file. Your edits are still here."), messages)
+        assertEquals("the edit is not dropped", 0, editorClosed)
+    }
+
+    @Test
     fun `a lock and a new unlock while Reload reads the file leave the new editor open`() {
         conflict()
         show()

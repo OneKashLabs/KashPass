@@ -93,7 +93,9 @@ fun SaveProblemHost(
                             // A file that became far slower to unlock isn't derived; the edit
                             // stays.
                             is OpenResult.TooSlow -> onMessage(resources.getString(R.string.notice_slow_kdf))
-                            else -> onEditsDropped()
+                            is OpenResult.Unlocked -> onEditsDropped()
+                            // Nothing was reloaded, so the edit and the choices stay.
+                            else -> onMessage(resources.getString(R.string.notice_reload_failed))
                         }
                     }
                     SaveChoice.KEEP_EDITING -> saves.clearProblem()

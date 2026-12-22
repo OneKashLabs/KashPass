@@ -147,13 +147,52 @@
     <string name="editor_saving">Saving…</string>
     <string name="editor_show_password">Show password</string>
     <string name="editor_hide_password">Hide password</string>
-    <string name="editor_generate">Generate</string>
-    <plurals name="editor_length">
+    <plurals name="editor_characters">
         <item quantity="one">%d character</item>
         <item quantity="other">%d characters</item>
     </plurals>
-    <string name="editor_length_label">Password length</string>
-    <string name="editor_symbols">Include symbols</string>
+    <string name="editor_generate">Generate password</string>
+    <string name="editor_generate_now">Generate a password now</string>
+    <string name="editor_options_open">Open</string>
+    <string name="editor_options_closed">Closed</string>
+    <plurals name="editor_words">
+        <item quantity="one">%1$d word</item>
+        <item quantity="other">%1$d words</item>
+    </plurals>
+    <string name="editor_capitals_summary">capitals</string>
+    <string name="editor_number_summary">number</string>
+    <string name="editor_symbols_summary">symbols</string>
+    <string name="editor_space_summary">space</string>
+    <string name="editor_kind_characters">Characters</string>
+    <string name="editor_kind_words">Words</string>
+    <string name="editor_length">Length</string>
+    <string name="editor_shorter">Shorter</string>
+    <string name="editor_longer">Longer</string>
+    <string name="editor_word_count">Number of words</string>
+    <string name="editor_fewer_words">Fewer words</string>
+    <string name="editor_more_words">More words</string>
+    <string name="editor_upper" translatable="false">A–Z</string>
+    <string name="editor_lower" translatable="false">a–z</string>
+    <string name="editor_digits" translatable="false">0–9</string>
+    <string name="editor_symbols">Symbols</string>
+    <string name="editor_look_alikes">Avoid look-alikes</string>
+    <string name="editor_look_alikes_list" translatable="false">O 0 I l 1 |</string>
+    <string name="editor_separator">Between words</string>
+    <string name="editor_hyphen">Hyphen</string>
+    <string name="editor_dot">Dot</string>
+    <string name="editor_underscore">Underscore</string>
+    <string name="editor_space">Space</string>
+    <string name="editor_capitalize">Capitalize</string>
+    <string name="editor_add_number">Add a number</string>
+    <string name="editor_strength">%1$s · about %2$d bits</string>
+    <string name="editor_weak">Weak</string>
+    <string name="editor_strong">Strong</string>
+    <string name="editor_very_strong">Very strong</string>
+    <string name="editor_copy">Copy</string>
+    <string name="editor_copied">Copied</string>
+    <string name="editor_save_first">Save this entry before you leave KashPass.</string>
+    <string name="editor_undo">Undo</string>
+    <string name="editor_undo_description">Undo, bring back the old password</string>
     <string name="editor_group">Group</string>
     <string name="editor_group_top_level">Top level</string>
     <string name="otp_section">Two-step verification (TOTP)</string>
@@ -211,6 +250,7 @@
     <string name="browse_add">Add entry</string>
     <string name="notice_updated">Updated to the latest version of the file.</string>
     <string name="notice_entry_gone">This entry was deleted in another app.</string>
+    <string name="notice_reload_failed">Couldn\'t reload the file. Your edits are still here.</string>
     <string name="notice_check_failed">Couldn\'t read the file to check for changes. Try again.</string>
     <string name="notice_saved">Saved</string>
     <string name="save_not_writable">This file\'s app allows reading only.</string>

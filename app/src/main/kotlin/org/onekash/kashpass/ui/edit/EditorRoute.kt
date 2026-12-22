@@ -19,10 +19,11 @@ import org.onekash.kashpass.platform.QrCodeReader
  * [EditorViewModel.requestClose], which shows "Discard?" before dropping changes. Scan QR code
  * asks for the camera permission at the tap, and only then; Choose image opens the Photo Picker,
  * which needs none, between [onPickerOpened] and [onPickerClosed] so leaving for the picker
- * doesn't lock the vault.
+ * doesn't lock the vault. The generator's Copy goes through [copyToClipboard], which returns
+ * false when nothing was copied.
  */
 @Composable
-fun EditorRoute(vm: EditorViewModel, onPickerOpened: () -> Unit = {}, onPickerClosed: () -> Unit = {}) {
+fun EditorRoute(vm: EditorViewModel, copyToClipboard: (String) -> Boolean, onPickerOpened: () -> Unit = {}, onPickerClosed: () -> Unit = {}) {
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -82,14 +83,20 @@ fun EditorRoute(vm: EditorViewModel, onPickerOpened: () -> Unit = {}, onPickerCl
             onPeriod = vm::setOtpPeriod,
             onAlgorithm = vm::setOtpAlgorithm,
         ),
+        passwordActions = PasswordActions(
+            onChanged = vm::passwordChanged,
+            onGenerate = vm::generate,
+            onToggleShown = vm::toggleShown,
+            onToggleOptions = vm::toggleOptions,
+            onOptions = vm::setOptions,
+            onCopy = { vm.copyPassword(copyToClipboard) },
+            onUndo = vm::undoGenerate,
+        ),
         onTitle = vm::setTitle,
         onUserName = vm::setUserName,
         onUrl = vm::setUrl,
         onNotes = vm::setNotes,
         onGroup = vm::selectGroup,
-        onLength = vm::setLength,
-        onSymbols = vm::setSymbols,
-        onGenerate = vm::generate,
         onSave = vm::save,
         onClose = vm::requestClose,
     )

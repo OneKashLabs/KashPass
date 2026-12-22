@@ -129,6 +129,7 @@ flowchart LR
 | I | Something keeps the vault or key after a lock | Locking releases them and stops a running key derivation | `LockControllerTest`, `SaveCoordinatorTest`, `LockViewModelTest` | Mitigated |
 | I | Key material stays in memory after a lock | The container zero-fills the buffers it owns; Kotlin strings and the platform's internal AES key copies can't be cleared | `KdbxDecoderZeroingTest`, `KdbxEncoderZeroingTest` | Accepted: memory forensics is out of scope |
 | I | Android saves screen state, with vault content, to disk | No saved instance state | `ArchitectureRulesTest`, `LockFlowTest` | Mitigated |
+| D | A generated password is pasted into a site, then a lock drops the unsaved entry | After Copy the editor says to save before leaving KashPass | `PasswordSectionTest` | Partly mitigated: you must save |
 | I | A crash leaves the vault open or a password on the clipboard | An uncaught exception locks the vault and clears a copied password first | `LockOnCrashTest` | Mitigated |
 
 ### Screen, keyboard and clipboard (B2, B3)

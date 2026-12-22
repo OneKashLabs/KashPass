@@ -43,7 +43,8 @@ KashPass stores only the following, in its private storage on your device:
   key held by Android's Keystore that only your biometric can unlock. It is deleted when you turn
   biometric unlock off. Adding a new fingerprint or face makes Android disable that key at once,
   and KashPass deletes it the next time its lock screen appears.
-- App settings, such as how many backup copies to keep, and a record that a save is in progress.
+- App settings, such as how many backup copies to keep and the password generator options, and a
+  record that a save is in progress.
 
 Decrypted entries, passwords, key-file contents and your master password are never written to
 disk or to logs.

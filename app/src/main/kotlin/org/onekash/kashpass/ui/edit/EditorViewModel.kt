@@ -32,6 +32,8 @@ import org.onekash.kashpass.vault.edit.EditResult
 import org.onekash.kashpass.vault.edit.EntryDraft
 import org.onekash.kashpass.vault.edit.EntryEdits
 import org.onekash.kashpass.vault.edit.GroupChoice
+import org.onekash.kashpass.vault.generate.GeneratorOptions
+import org.onekash.kashpass.vault.generate.GeneratorOptionsStore
 import org.onekash.kashpass.vault.generate.PasswordGenerator
 import org.onekash.kashpass.vault.otp.OtpAlgorithm
 import org.onekash.kashpass.vault.otp.OtpChange
@@ -50,8 +52,6 @@ data class EditorUiState(
     /** The group a new entry goes into (null: the top level); unused when editing. */
     val groupId: String?,
     val groups: List<GroupChoice>,
-    val length: Int = PasswordGenerator.DEFAULT_LENGTH,
-    val symbols: Boolean = false,
     val saving: Boolean = false,
     /** Why the last save stopped, shown in the editor, or null. */
     val problem: SaveResult? = null,
@@ -60,11 +60,32 @@ data class EditorUiState(
     /** True after a close with unsaved changes; the close button reads "Discard?" until tapped. */
     val discardConfirm: Boolean = false,
     val otp: OtpEditorState = OtpEditorState(),
+    val generator: GeneratorState = GeneratorState(),
 ) {
     val adding: Boolean get() = entryId == null
 
     override fun toString() = "EditorUiState(adding=$adding, saving=$saving)"
 }
+
+/**
+ * The password field and its generator. Holds no password: the text is in
+ * [EditorViewModel.password].
+ */
+data class GeneratorState(
+    val options: GeneratorOptions = GeneratorOptions(),
+    /** True while the options show under the field. */
+    val open: Boolean = false,
+    /** True while the password is readable. */
+    val shown: Boolean = false,
+    /** True once a password was generated, while the field has text. */
+    val canCopy: Boolean = false,
+    /** True when generating replaced a password that Undo can bring back. */
+    val canUndo: Boolean = false,
+    val copyResult: PasswordCopy = PasswordCopy.NONE,
+)
+
+/** What the last Copy did with the password now in the field. */
+enum class PasswordCopy { NONE, COPIED, FAILED }
 
 /**
  * The editor's one-time code section. [current] is the code the entry has (null: none or none
@@ -145,6 +166,7 @@ enum class EditorNotice { UPDATED, ENTRY_GONE, CHECK_FAILED, TIMED_OUT, SLOW, SA
 class EditorViewModel(
     private val sessions: SessionHolder,
     private val coordinator: SaveCoordinator,
+    private val generatorOptions: GeneratorOptionsStore,
     private val now: () -> Instant = Instant::now,
     /** Runs whole-document work (copy, history, index) off the main thread. */
     private val compute: CoroutineDispatcher = Dispatchers.Default,
@@ -158,7 +180,10 @@ class EditorViewModel(
     /** Messages for the browser behind the editor. */
     val messages: SharedFlow<EditorNotice> = notices.asSharedFlow()
 
-    /** The password field. Never saved to instance state; cleared whenever the editor closes. */
+    /**
+     * The password field. Never saved to instance state; cleared whenever the editor closes. Call
+     * [passwordChanged] after it changes.
+     */
     val password = TextFieldState()
 
     /**
@@ -189,7 +214,21 @@ class EditorViewModel(
     // The fields as the editor opened them, to tell whether a close loses anything. The password
     // copy is wiped on close, like the field.
     private var baseline: EditorUiState? = null
-    private var baselinePassword = CharArray(0)
+    private val baselinePassword = SecretCopy()
+
+    // The password last generated, and those generating replaced, the newest last, for Undo.
+    private val generated = SecretCopy()
+    private val replaced = ArrayDeque<SecretCopy>()
+
+    // The password Copy last tried to take, for [GeneratorState.copyResult].
+    private val copied = SecretCopy()
+
+    // The password Copy last put on the clipboard. It can be on a site from then on, so
+    // [generate] keeps it for Undo.
+    private val taken = SecretCopy()
+
+    /** True while a copy of a password is held for Copy or Undo, for tests. */
+    internal val holdsPasswords: Boolean get() = !generated.isEmpty || !copied.isEmpty || !taken.isEmpty || replaced.isNotEmpty()
 
     init {
         viewModelScope.launch {
@@ -199,6 +238,14 @@ class EditorViewModel(
                 retry = null
                 setUps.tryReceive()
                 close()
+            }
+        }
+        // Retry and Save as copy write the edit as it was at Save, Reload drops it, and each closes
+        // the editor when it succeeds. Their sheet can be swiped away while they run, so the
+        // editor takes no changes until they end.
+        viewModelScope.launch {
+            coordinator.resolving.collect { running ->
+                if (mutable.value?.problem != null) change { copy(saving = running) }
             }
         }
         // A retry from the choices sheet that succeeds finishes this edit too.
@@ -274,9 +321,8 @@ class EditorViewModel(
 
     /**
      * Opens the editor on a new entry in [groupId] (the top level when null, or when the latest
-     * version of the file doesn't have it), with the vault's default user name and a generated
-     * password. The file is re-read first, as for an edit; a tap while that
-     * check runs is ignored.
+     * version of the file doesn't have it), with the vault's default user name and an empty
+     * password. The file is re-read first, as for an edit; a tap while that check runs is ignored.
      */
     fun startAdd(groupId: String?) {
         if (checking?.isActive == true) return
@@ -301,18 +347,18 @@ class EditorViewModel(
             val groups = EntryEdits.groups(document)
             val target = groupId?.takeIf { id -> groups.any { it.id == id } }
             val draft = EntryEdits.newDraft(document, ProtectedText.of(""))
-            mutable.value = EditorUiState(null, "", draft.userName, "", "", target, groups, protectedKeys = EntryEdits.protectedKeys(document, null))
-            generate()
-            open(mutable.value!!)
+            password.clearText()
+            open(EditorUiState(null, "", draft.userName, "", "", target, groups, protectedKeys = EntryEdits.protectedKeys(document, null)))
         }
     }
 
-    private fun open(state: EditorUiState) {
+    private fun open(opened: EditorUiState) {
+        val state = opened.copy(generator = GeneratorState(generatorOptions.read()))
         generation++
+        clearGenerated()
         mutable.value = state
         baseline = state
-        baselinePassword.fill('\u0000')
-        baselinePassword = password.text.toString().toCharArray()
+        baselinePassword.set(password.text)
     }
 
     /**
@@ -323,9 +369,7 @@ class EditorViewModel(
         val b = baseline ?: return false
         if (s.title != b.title || s.userName != b.userName || s.url != b.url || s.notes != b.notes || s.groupId != b.groupId) return true
         if (s.otp.changes) return true
-        val text = password.text
-        if (text.length != baselinePassword.size) return true
-        return text.indices.any { text[it] != baselinePassword[it] }
+        return !baselinePassword.matches(password.text)
     }
 
     /** Runs Close and Back: see [resolveEditorDismiss]. */
@@ -343,9 +387,6 @@ class EditorViewModel(
     fun setUrl(value: String) = change { copy(url = value) }
     fun setNotes(value: String) = change { copy(notes = value) }
     fun selectGroup(id: String?) = change { copy(groupId = id) }
-
-    fun setLength(length: Int) = change { copy(length = length.coerceIn(PasswordGenerator.MIN_LENGTH, PasswordGenerator.MAX_LENGTH)) }
-    fun setSymbols(symbols: Boolean) = change { copy(symbols = symbols) }
 
     // Counts editor openings and closes; a scan or image result from an earlier one is dropped.
     private var generation = 0L
@@ -537,15 +578,95 @@ class EditorViewModel(
     fun setOtpPeriod(text: String) = change { copy(otp = otp.copy(period = text.filter { it.isDigit() }.take(5))) }
     fun setOtpAlgorithm(algorithm: OtpAlgorithm) = change { copy(otp = otp.copy(algorithm = algorithm)) }
 
-    /** Replaces the password with a generated one using the current length and symbols. */
+    /**
+     * Puts a generated password in the field, shows it and stores the options it was made with.
+     * Keeps for [undoGenerate] the password it replaces, unless that one was itself generated and
+     * not copied; the saved one when the user emptied the field; and the one Copy last took,
+     * wherever it went since. Does nothing while a save runs.
+     */
     fun generate() {
         val s = mutable.value ?: return
-        val chars = PasswordGenerator.generate(s.length, s.symbols)
-        try {
-            password.setTextAndPlaceCursorAtEnd(String(chars))
-        } finally {
-            chars.fill('\u0000')
-        }
+        if (s.saving) return
+        val emptied = password.text.isEmpty()
+        if (emptied && replaced.isEmpty() && !baselinePassword.isEmpty) replaced += baselinePassword.duplicate()
+        if (!taken.isEmpty && !taken.matches(password.text) && replaced.none { it.sameAs(taken) }) replaced += taken.duplicate()
+        if (!emptied && !isDisposable()) replaced += SecretCopy().also { it.set(password.text) }
+        val made = PasswordGenerator.generate(s.generator.options)
+        generated.take(made)
+        password.setTextAndPlaceCursorAtEnd(String(made))
+        generatorOptions.write(s.generator.options)
+        change { copy(generator = generator.copy(shown = true, canUndo = replaced.isNotEmpty())) }
+        passwordChanged()
+    }
+
+    // True when the field holds the password last generated and Copy didn't take it. The field
+    // itself is compared, since [passwordChanged] arrives after an edit.
+    private fun isDisposable() = !generated.isEmpty && generated.matches(password.text) && !taken.matches(password.text)
+
+    /**
+     * Changes the generator options. While the field holds the password last generated and Copy
+     * didn't take it, a new one replaces it; any other password stays. Does nothing while a save
+     * runs.
+     */
+    fun setOptions(edit: GeneratorOptions.() -> GeneratorOptions) {
+        val s = mutable.value ?: return
+        val options = s.generator.options.edit()
+        if (s.saving || options == s.generator.options) return
+        change { copy(generator = generator.copy(options = options)) }
+        if (isDisposable()) generate()
+    }
+
+    fun toggleOptions() = change { copy(generator = generator.copy(open = !generator.open)) }
+
+    fun toggleShown() = change { copy(generator = generator.copy(shown = !generator.shown)) }
+
+    /**
+     * Reads [password] again: Copy shows only while the field has text, and what the last Copy did
+     * only while the text is the same.
+     */
+    fun passwordChanged() = change {
+        val sameAsCopied = !copied.isEmpty && copied.matches(password.text)
+        copy(
+            generator = generator.copy(
+                canCopy = !generated.isEmpty && password.text.isNotEmpty(),
+                copyResult = if (sameAsCopied) generator.copyResult else PasswordCopy.NONE,
+            ),
+        )
+    }
+
+    /**
+     * Copies the field through [toClipboard], which returns false when nothing was copied. Does
+     * nothing for an empty field or while a save runs.
+     */
+    fun copyPassword(toClipboard: (String) -> Boolean) {
+        val text = password.text.toString()
+        if (text.isEmpty() || mutable.value?.saving != false) return
+        copied.set(text)
+        val result = if (toClipboard(text)) PasswordCopy.COPIED else PasswordCopy.FAILED
+        if (result == PasswordCopy.COPIED) taken.set(text)
+        change { copy(generator = generator.copy(copyResult = result)) }
+    }
+
+    /**
+     * Brings back the password the last [generate] kept, hidden, and closes the options; again,
+     * the one before it. Does nothing without one or while a save runs.
+     */
+    fun undoGenerate() {
+        if (mutable.value?.saving != false) return
+        val last = replaced.removeLastOrNull() ?: return
+        password.setTextAndPlaceCursorAtEnd(last.reveal())
+        last.clear()
+        generated.clear()
+        copied.clear()
+        change { copy(generator = GeneratorState(generator.options, canUndo = replaced.isNotEmpty())) }
+    }
+
+    private fun clearGenerated() {
+        generated.clear()
+        copied.clear()
+        taken.clear()
+        replaced.forEach { it.clear() }
+        replaced.clear()
     }
 
     /**
@@ -618,9 +739,9 @@ class EditorViewModel(
         currentSpec = null
         password.clearText()
         clearOtpKey()
+        clearGenerated()
         baseline = null
-        baselinePassword.fill('\u0000')
-        baselinePassword = CharArray(0)
+        baselinePassword.clear()
     }
 
     private fun change(block: EditorUiState.() -> EditorUiState) = mutable.update { it?.block() }
@@ -631,5 +752,33 @@ class EditorViewModel(
         val BIDI = setOf('\u061C', '\u200E', '\u200F') + ('\u202A'..'\u202E') + ('\u2066'..'\u2069')
 
         fun withoutBidi(text: String): String? = text.filterNot { it in BIDI }.trim().ifEmpty { null }
+    }
+}
+
+/** A copy of a password that is overwritten with zeros when it is replaced or cleared. */
+private class SecretCopy {
+    private var chars = CharArray(0)
+
+    val isEmpty: Boolean get() = chars.isEmpty()
+
+    /** Holds [value] itself, without copying it. */
+    fun take(value: CharArray) {
+        clear()
+        chars = value
+    }
+
+    fun set(text: CharSequence) = take(CharArray(text.length) { text[it] })
+
+    fun duplicate() = SecretCopy().also { it.take(chars.copyOf()) }
+
+    fun matches(text: CharSequence) = text.length == chars.size && chars.indices.all { text[it] == chars[it] }
+
+    fun sameAs(other: SecretCopy) = chars.contentEquals(other.chars)
+
+    fun reveal() = String(chars)
+
+    fun clear() {
+        chars.fill('\u0000')
+        chars = CharArray(0)
     }
 }

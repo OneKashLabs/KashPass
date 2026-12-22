@@ -169,7 +169,7 @@ class MainActivity : ComponentActivity() {
                 val lostChange by graph.locker.lostChange.collectAsStateWithLifecycle()
                 LaunchedEffect(unlocked) { if (unlocked != null) graph.locker.acknowledgeLostChange() }
                 // Activity-scoped, so a configuration change keeps an edit in progress.
-                val editor = viewModel { EditorViewModel(graph.sessions, graph.saves) }
+                val editor = viewModel { EditorViewModel(graph.sessions, graph.saves, graph.generatorOptions) }
                 val editing by editor.state.collectAsStateWithLifecycle()
                 // Remembered: a new flow on each recomposition would restart collection and drop
                 // messages.
@@ -234,7 +234,12 @@ class MainActivity : ComponentActivity() {
                         onPickerOpened = graph.locker::onPickerOpened,
                         onPickerClosed = graph.locker::onPickerClosed,
                     )
-                    editing != null -> EditorRoute(editor, onPickerOpened = graph.locker::onPickerOpened, onPickerClosed = graph.locker::onPickerClosed)
+                    editing != null -> EditorRoute(
+                        editor,
+                        copyToClipboard = graph.clipboard::copy,
+                        onPickerOpened = graph.locker::onPickerOpened,
+                        onPickerClosed = graph.locker::onPickerClosed,
+                    )
                     else -> Box(Modifier.fillMaxSize()) {
                         BrowseRoute(
                             sessions = graph.sessions,

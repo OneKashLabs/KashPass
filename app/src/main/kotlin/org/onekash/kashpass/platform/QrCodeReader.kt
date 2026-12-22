@@ -5,12 +5,14 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.Binarizer
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.LuminanceSource
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.io.IOException
@@ -28,9 +30,11 @@ sealed interface ImageScan {
 
 /**
  * Decodes QR codes in memory: camera frames (their luma plane) and images the user chose. Each
- * frame or image is tried as it is and inverted, for light codes on dark screens; an image with
- * transparent pixels is tried over white, then over black. Nothing is written to
- * storage. [QrCodeReaderTest] covers frames, inverted frames, noise and images.
+ * frame or image is tried as it is and inverted, for light codes on dark screens: first with a
+ * black level per area, for uneven light, then with one for the whole image, for a screen's pixel
+ * grid and low contrast. An image with transparent pixels is tried over white, then over black.
+ * Nothing is written to storage. [QrCodeReaderTest] covers frames, inverted frames, a pixel grid,
+ * noise and images.
  */
 object QrCodeReader {
 
@@ -112,10 +116,16 @@ object QrCodeReader {
         return (0xFF shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
     }
 
-    private fun decode(source: LuminanceSource): String? = attempt(source) ?: attempt(source.invert())
+    private fun decode(source: LuminanceSource): String? {
+        val inverted = source.invert()
+        return attempt(HybridBinarizer(source))
+            ?: attempt(HybridBinarizer(inverted))
+            ?: attempt(GlobalHistogramBinarizer(source))
+            ?: attempt(GlobalHistogramBinarizer(inverted))
+    }
 
-    private fun attempt(source: LuminanceSource): String? = try {
-        QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source)), hints).text
+    private fun attempt(binarizer: Binarizer): String? = try {
+        QRCodeReader().decode(BinaryBitmap(binarizer), hints).text
     } catch (e: ReaderException) {
         null
     } catch (e: RuntimeException) {

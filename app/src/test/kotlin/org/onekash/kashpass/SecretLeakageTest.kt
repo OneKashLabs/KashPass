@@ -21,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.onekash.kashpass.platform.SensitiveClipboard
 import org.onekash.kashpass.ui.lock.LockViewModel
 import org.onekash.kashpass.vault.testing.TestVaults
 import org.robolectric.RobolectricTestRunner
@@ -74,7 +75,9 @@ class SecretLeakageTest {
         rule.onNodeWithContentDescription("Copy Notes").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Copy one-time code").performScrollTo().performClick()
         rule.waitForIdle()
-        val code = rule.activity.getSystemService(android.content.ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString()
+        val clipboard = rule.activity.getSystemService(android.content.ClipboardManager::class.java)
+        fun copied() = clipboard.primaryClip!!.getItemAt(0).text.toString()
+        val code = copied()
         assertTrue(code, code.matches(Regex("[0-9]{6}")))
         // Edit: a new title, a generated password, a save the provider refuses (this test file
         // has no documents provider behind it), then close and confirm the discard.
@@ -82,7 +85,13 @@ class SecretLeakageTest {
         rule.waitUntilAtLeastOneExists(hasText("Edit entry"), TIMEOUT)
         rule.onNodeWithText("Example Mail").performTextClearance()
         rule.onNodeWithText("Title").performTextInput(EDITED_TITLE)
-        rule.onNodeWithText("Generate").performClick()
+        rule.onNodeWithText("Generate password").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Generate a password now").performScrollTo().performClick()
+        rule.onNodeWithText("Copy").performScrollTo().performClick()
+        rule.waitForIdle()
+        val generated = copied()
+        assertTrue("the clip is marked sensitive", clipboard.primaryClipDescription!!.extras.getBoolean(SensitiveClipboard.SENSITIVE_KEY))
+        assertTrue("a generated password was copied", generated.matches(Regex("[A-Za-z0-9]{20}")))
         rule.onNodeWithText("Save").performClick()
         rule.waitUntilAtLeastOneExists(hasText("can't be reached", substring = true), TIMEOUT)
         rule.onNodeWithContentDescription("Close without saving").performClick()
@@ -94,7 +103,7 @@ class SecretLeakageTest {
 
         val logs = ShadowLog.getLogs().joinToString("\n") { "${it.tag} ${it.msg} ${it.throwable?.stackTraceToString().orEmpty()}" }
         val files = File(rule.activity.applicationInfo.dataDir).walk().filter { it.isFile }.toList()
-        val leaks = (SECRETS + code).flatMap { secret ->
+        val leaks = (SECRETS + code + generated).flatMap { secret ->
             val inLogs = if (logs.contains(secret)) listOf("logcat") else emptyList()
             inLogs + files.filter { it.readBytes().contains(secret) }.map { it.relativeTo(File(rule.activity.applicationInfo.dataDir)).path }
                 .map { "$it holds \"$secret\"" }

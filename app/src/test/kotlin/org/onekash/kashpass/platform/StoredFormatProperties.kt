@@ -46,7 +46,8 @@ import org.robolectric.RobolectricTestRunner
  * Stored formats are read by every later version, so each value the app stores reads back as
  * written, and a stored value of the type the app writes for its key, whatever its text or number,
  * reads as null, the default or a valid value and never throws. Values of another type than the
- * app writes for a key are out of scope: no version writes them.
+ * app writes for a key are out of scope, since no version writes them; the generator options are
+ * checked with those too.
  */
 @RunWith(RobolectricTestRunner::class)
 class StoredFormatProperties {
@@ -104,6 +105,31 @@ class StoredFormatProperties {
             "vault", "key file", "key file refused", "aes baseline", "argon2 baseline", "baseline refused", "dismissed", "newest", "newest refused",
         ).filter { it !in reached }
         assertTrue("never reached: $missing ($reached)", missing.isEmpty())
+    }
+
+    @Test
+    fun `the generator options read any stored value of any type as valid options`() = runBlocking<Unit> {
+        val keys = listOf("kind", "length", "sets", "avoid_look_alikes", "words", "separator", "capitalize", "add_number")
+        assertEquals(keys.toSet(), PrefsGeneratorOptionsStore.KEYS)
+        val text = Arb.choice(NUMBER, Arb.element("words", "characters", "upper,lower", ",", "", "digits,digits", "space", "symbols"))
+        val value: Arb<Any> = Arb.choice(text, Arb.int(), Arb.int(0..70), Arb.boolean(), Arb.long())
+        checkAll(PropertyRuns.config(iterations = 500), Arb.list(value.orNull(), keys.size..keys.size)) { values ->
+            clear(PrefsGeneratorOptionsStore.FILE)
+            prefs(PrefsGeneratorOptionsStore.FILE).edit().apply {
+                keys.zip(values).forEach { (key, v) ->
+                    when (v) {
+                        is String -> putString(key, v)
+                        is Int -> putInt(key, v)
+                        is Boolean -> putBoolean(key, v)
+                        is Long -> putLong(key, v)
+                    }
+                }
+            }.commit()
+            val read = PrefsGeneratorOptionsStore(context).read()
+            val length = values[1]
+            assertEquals(if (length is Int && length in 8..64) length else 20, read.length)
+            assertTrue(read.sets.isNotEmpty())
+        }
     }
 
     @Test
@@ -259,6 +285,7 @@ class StoredFormatProperties {
         val COVERED_READERS = sortedMapOf(
             "PrefsVaultStateStore" to "the vault state store properties",
             "PrefsSaveMarkerStore" to "the save marker store property",
+            "PrefsGeneratorOptionsStore" to "the generator options property",
             "SensitiveClipboard" to "the clipboard deadline property (ClipboardDeadlineStore)",
             "KeystoreUnlockKeyStore" to "the sealed key properties",
             "FileBackupStore" to "out of scope: backups are encrypted vault bytes, opened by the vault decoder",

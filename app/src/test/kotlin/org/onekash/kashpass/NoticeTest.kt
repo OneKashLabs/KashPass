@@ -16,7 +16,7 @@ class NoticeTest {
     private val notice = File(root, "NOTICE").readText()
 
     @Test
-    fun `the notice covers KashPass, the Apache libraries and Material Symbols`() {
+    fun `the notice covers KashPass, the Apache libraries, Material Symbols and the word list`() {
         val required = listOf(
             "KashPass, Copyright 2026 onekash labs. Licensed under the GNU Affero General Public License v3.0 or later.",
             "kotlinx.coroutines",
@@ -27,15 +27,27 @@ class NoticeTest {
             "androidx.compose.material3",
             "Apache License\n                           Version 2.0, January 2004",
             "END OF TERMS AND CONDITIONS",
+            "Electronic Frontier Foundation",
+            "https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt",
+            "https://creativecommons.org/licenses/by/4.0/",
+            "The dice numbers were removed.",
         )
         val missing = required.filterNot { it in notice }
         assertTrue("missing from NOTICE: $missing", missing.isEmpty())
         // The KDBX container, its KDF and its ciphers are KashPass's own code, so the notice has
-        // one section of Apache-licensed parts and the licence text; a part under another licence,
-        // or vendored code, adds a section and fails here until it is reviewed.
+        // one section of Apache-licensed parts, one for the word list and the Apache licence text.
+        // A part under another licence, or vendored code, adds a section and fails here until it
+        // is reviewed.
         val lines = notice.lines()
         val sections = lines.indices.filter { lines[it].startsWith("=====") }.mapNotNull { lines.getOrNull(it + 1) }
-        assertEquals(listOf("Libraries licensed under the Apache License, Version 2.0 (text at the end)", "Apache License, Version 2.0"), sections)
+        assertEquals(
+            listOf(
+                "Libraries licensed under the Apache License, Version 2.0 (text at the end)",
+                "Word list licensed under Creative Commons Attribution 4.0 International",
+                "Apache License, Version 2.0",
+            ),
+            sections,
+        )
         assertTrue("the Apache text appears once", notice.split("END OF TERMS AND CONDITIONS").size == 2)
         val apache = notice.substringAfter(sections[0]).substringBefore("=====\n" + sections[1])
         assertTrue("Material Symbols is in the Apache section", "Material Symbols" in apache)
