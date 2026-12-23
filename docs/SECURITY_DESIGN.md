@@ -22,8 +22,7 @@ units of KeePass 2's default work (`KdfPolicyTest`, `KdfEngineTest`, `BaselineCo
 
 AES, SHA-1, SHA-256, SHA-512, compression and random numbers come from Android's built-in providers.
 The KDBX container, Argon2, BLAKE2b, ChaCha20, Salsa20, HMAC and the one-time code generator are
-KashPass's own code, with no
-third-party library, because:
+KashPass's own code because:
 
 - The header is read once, from the bytes that are then decoded, so the settings KashPass checks,
   compares, stores and derives the key with are the same values (`OwnedOpenPathTest`). With a

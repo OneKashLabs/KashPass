@@ -105,10 +105,10 @@ and custom data.
 
 ## Its own KDBX and crypto code
 
-KashPass reads and writes KDBX with its own code, not a third-party library. Only AES, SHA-1 (for
-one-time codes), SHA-256, SHA-512, compression and random numbers come from Android. ZXing, which has no
-dependencies, decodes QR codes. [How KashPass is built and tested](docs/SECURITY_DESIGN.md) explains
-why and lists the test vectors for each primitive.
+KashPass reads and writes KDBX with its own code. Only AES, SHA-1 (for one-time codes), SHA-256,
+SHA-512, compression and random numbers come from Android. ZXing, which has no dependencies, decodes
+QR codes. [How KashPass is built and tested](docs/SECURITY_DESIGN.md) explains why and lists the
+test vectors for each primitive.
 
 ## What it does
 
@@ -123,8 +123,8 @@ why and lists the test vectors for each primitive.
 **Find and copy**
 
 - Lists entries A to Z: all, one group, those with a one-time code, or the expired ones.
-- Searches titles, user names, group names, URLs, notes, tags and custom fields, never passwords or
-  protected fields.
+- Searches titles, user names, group names, URLs, notes, tags and custom fields. Passwords and
+  protected fields aren't searched.
 - Reveals and copies any field.
 - Lists an entry's previous passwords, each hidden until you tap its eye.
 - Marks each copy as sensitive and clears it after 30 seconds. If Android has stopped KashPass by
@@ -136,7 +136,7 @@ why and lists the test vectors for each primitive.
 - Adds, edits and deletes entries, moves them between groups and makes new top-level groups.
 - Adds tags, picked from the vault or new, and removes them.
 - Generates passwords of 8 to 64 characters, or 3 to 10 words from EFF's long word list, and shows
-  their strength. It remembers the options, never the password.
+  their strength. Your options are kept for next time.
 
 **One-time codes (TOTP)**
 
@@ -158,9 +158,12 @@ why and lists the test vectors for each primitive.
 
 ## What it doesn't do
 
-Autofill, sync servers, vault creation, KDBX 3, opening attachments, and counter-based (HOTP) and Steam
-codes. Leaving them out keeps the code that handles your vault small. Create vaults in
-[KeePass 2](https://keepass.info/).
+- Autofill.
+- Sync with WebDAV or other servers. KashPass has no internet access.
+- Create vaults. Use [KeePass 2](https://keepass.info/) for that.
+- Open KDBX 3 vaults.
+- Open attachments. They are kept when you save.
+- Counter-based (HOTP) and Steam codes.
 
 ## Security
 

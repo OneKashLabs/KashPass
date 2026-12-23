@@ -17,15 +17,13 @@ Android's network permission and contains no networking code. It sends no teleme
 crash reports or usage statistics to onekash labs or anyone else. It contains no analytics,
 advertising or tracking code or SDKs.
 
-There are no user accounts, no registration and no servers. We have no way to access, retrieve or
-view your data.
+There are no user accounts or servers, and we can't see your data.
 
 ## Your Vault
 
-Your vault stays where you keep it, for example in a cloud storage app or on your phone. KashPass opens it
-through the Android file picker and saves your changes back to the same file. The storage app that
-holds the file syncs it under its own terms; KashPass never contacts it over
-the network itself.
+Your vault stays where you keep it, for example in a cloud storage app or on your phone. KashPass
+opens it through the Android file picker and saves your changes back to the same file. The storage
+app that holds the file syncs it under its own terms. KashPass doesn't use the network to reach it.
 
 Your vault is decrypted only in memory, while it is unlocked. Locking, turning the screen off, or
 leaving the app for longer than the lock timeout drops the decrypted vault and its key.
@@ -34,8 +32,8 @@ leaving the app for longer than the lock timeout drops the decrypted vault and i
 
 KashPass stores only the following, in its private storage on your device:
 
-- Which vault file and key file you chose (their locations and names, never their contents), and
-  the security settings last seen for the vault, so a weakened or replaced file can be refused.
+- The locations and names of the vault file and key file you chose, and the security settings last
+  seen for the vault, so a weakened or replaced file can be refused.
 - Encrypted copies of your vault, kept when you open it and before and after each save, so a bad
   save can be undone or a damaged file read. They are the vault file's own encrypted bytes; you
   choose how many to keep.
@@ -69,23 +67,21 @@ None is used to collect, transmit or share personal data.
 
 ## Security
 
-- KashPass's screens cannot be captured in screenshots, screen recordings or
-  the recent-apps preview.
-- Nothing KashPass stores is included in Android backup or device-to-device
-  transfer.
-- The source code is public for anyone to audit:
+- KashPass's screens cannot be captured in screenshots, screen recordings or the recent-apps
+  preview.
+- Nothing KashPass stores is included in Android backup or device-to-device transfer.
+- The source code is public:
   [github.com/OneKashLabs/KashPass](https://github.com/OneKashLabs/KashPass).
 
 ## Retention & Deletion
 
-Everything is stored on your device, so you control it. To remove KashPass's data:
+Everything is stored on your device. To remove KashPass's data:
 
 - Turn off biometric unlock in Settings.
 - Clear the app's data in Android's system settings.
 - Uninstall the App.
 
-Your vault file is yours and stays where you keep it; uninstalling KashPass does not delete it.
-We hold no data, so nothing remains on our side.
+Uninstalling KashPass does not delete your vault file. We hold no data.
 
 ## Children's Privacy
 

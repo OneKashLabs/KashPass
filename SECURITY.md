@@ -8,7 +8,7 @@ Never attach a real vault, key file or password. A vault made for the report wit
 
 Include:
 
-- what the vulnerability is and what it affects (opening or saving a vault, key derivation, biometric unlock, the clipboard, backups, and so on)
+- what the vulnerability is and what it affects (opening or saving a vault, key derivation, biometric unlock, the clipboard or backups)
 - steps to reproduce
 - the impact
 - a suggested fix, if you have one
