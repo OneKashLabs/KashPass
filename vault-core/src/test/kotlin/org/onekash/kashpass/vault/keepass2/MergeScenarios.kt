@@ -54,12 +54,13 @@ internal class MergeScenarios(private val hash: (String) -> String, private val 
 
     /**
      * Returns the scenarios on a sample-content [base]: "Example Mail" with history, "Example
-     * Bank", group "Email".
+     * Bank", groups "Email" and "Banking".
      */
     fun sample(base: VaultFile, baseXml: KeePassXml, tag: String): List<Scenario> {
         val e1 = entry(baseXml, "Example Mail")
         val e2 = entry(baseXml, "Example Bank")
         val g = group(baseXml, "Email")
+        val other = group(baseXml, "Banking")
         val h = hash
         val present: (KeePassXml) -> String? = { x -> if (x.entries()[e1] == null || x.entries()[e2] == null) "an entry is missing" else null }
         fun s(
@@ -125,6 +126,21 @@ internal class MergeScenarios(private val hash: (String) -> String, private val 
                 check(bins.size == 2, "${bins.size} groups named Recycle Bin, not 2") +
                     check(x.entries()[e1]?.parent in bins && x.entries()[e2]?.parent in bins, "E1 and E2 are not both in a group named Recycle Bin") +
                     check(x.bin() in bins, "RecycleBinUUID names no Recycle Bin group")
+            },
+            s("phone moves E1 to a group, desktop edits E1 later", listOf(CompanionOp.Move(e1, other)), listOf(CompanionOp.Edit(e1, "Title", "desktop")), earlier, later) { _, x ->
+                check(x.entries()[e1]?.parent === x.groups()[other], "E1 is not in the group the phone chose") + check(title(x.entries()[e1]) == h("desktop"), "E1 lost the desktop edit")
+            },
+            s(
+                "phone moves E1 to a new group, desktop edits E1", listOf(CompanionOp.AddGroup(CompanionOp.ADDED_GROUP, "Phone group"), CompanionOp.Move(e1, CompanionOp.ADDED_GROUP)),
+                listOf(CompanionOp.Edit(e1, "Title", "desktop")), later, earlier,
+            ) { _, x ->
+                val made = x.groups()[CompanionOp.ADDED_GROUP]
+                check(made != null && x.entries()[e1]?.parent === made, "E1 is not in the new group") + check(title(x.entries()[e1]) == h("desktop"), "E1 lost the desktop edit")
+            },
+            s("both tag E1, phone later", listOf(CompanionOp.SetTags(e1, "phone")), listOf(CompanionOp.SetTags(e1, "desktop")), later, earlier) { _, x ->
+                fun tags(e: XmlElement?) = e?.child("Tags")?.text()?.trim()
+                check(tags(x.entries()[e1]) == h("phone"), "E1 lacks the phone's tag") +
+                    check(KeePassXml.history(x.entries().getValue(e1)).any { tags(it) == h("desktop") }, "the desktop's tag is not in E1's history")
             },
             s("both edit E1 at the same time", listOf(CompanionOp.Edit(e1, "Title", "phone")), listOf(CompanionOp.Edit(e1, "Title", "desktop")), earlier, earlier) { merge, x ->
                 // On equal times the source's version replaces the target's and neither is kept in

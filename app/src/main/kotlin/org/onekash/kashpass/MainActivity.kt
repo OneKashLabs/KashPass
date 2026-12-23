@@ -23,11 +23,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import org.onekash.kashpass.ui.backups.BackupsRoute
 import org.onekash.kashpass.ui.backups.BackupsViewModel
 import org.onekash.kashpass.ui.browse.BrowseRoute
+import org.onekash.kashpass.ui.browse.rememberListPosition
+import androidx.compose.runtime.key
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import org.onekash.kashpass.ui.save.SaveProblemHost
 import org.onekash.kashpass.ui.edit.EditorNotice
+import org.onekash.kashpass.ui.edit.SaveNotice
 import org.onekash.kashpass.ui.format.UiMessage
 import org.onekash.kashpass.ui.edit.EditorRoute
 import org.onekash.kashpass.ui.edit.EditorViewModel
@@ -184,8 +187,16 @@ class MainActivity : ComponentActivity() {
                                 EditorNotice.CHECK_FAILED -> UiMessage(getString(R.string.notice_check_failed))
                                 EditorNotice.SLOW -> UiMessage(getString(R.string.notice_slow_kdf))
                                 EditorNotice.TIMED_OUT -> UiMessage(getString(R.string.error_timed_out_short), getString(R.string.action_try_again), editor::retryCheck)
-                                EditorNotice.SAVED -> UiMessage(getString(R.string.notice_saved))
                             }
+                        },
+                        editor.saved.map { notice ->
+                            UiMessage(
+                                when (notice) {
+                                    SaveNotice.Saved -> getString(R.string.notice_saved)
+                                    is SaveNotice.SavedIn -> notice.group?.let { getString(R.string.notice_saved_in, it) } ?: getString(R.string.notice_saved_top)
+                                    SaveNotice.EntryGone -> getString(R.string.notice_entry_gone)
+                                },
+                            )
                         },
                     )
                 }
@@ -223,6 +234,9 @@ class MainActivity : ComponentActivity() {
                 // backup) the sheet closes too, so it doesn't reappear when Settings opens again.
                 val settingsOpen = settingsState != null
                 LaunchedEffect(settingsOpen) { if (!settingsOpen) backups.close() }
+                // Kept here, so the list is where it was after the editor. A new unlock starts at
+                // the top.
+                val listPosition = key(unlocked?.token) { rememberListPosition() }
                 // The cover comes first: nothing behind it, Settings and the Vault backups sheet
                 // included, can act on the session that is about to lock.
                 when {
@@ -256,6 +270,7 @@ class MainActivity : ComponentActivity() {
                             onSaveAsNewFile = saveAsNewFile,
                             saveAsNewReplaces = { savedCopyReplaces(graph.sessions.current.value, graph.files) },
                             codeSetUp = editor.codeSetUp,
+                            listPosition = listPosition,
                         )
                         // Settings slides in from the trailing edge and reverses on back. The
                         // offset flips in RTL.

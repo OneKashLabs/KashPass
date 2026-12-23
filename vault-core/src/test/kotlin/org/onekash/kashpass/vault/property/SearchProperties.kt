@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test
 import org.onekash.kashpass.vault.doc.DocumentIds
 import org.onekash.kashpass.vault.doc.VaultDocument
 import org.onekash.kashpass.vault.edit.EntryEdits
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.index.SearchTerms
 import org.onekash.kashpass.vault.index.VaultIndex
 import org.onekash.kashpass.vault.index.documentOf
@@ -38,7 +38,7 @@ class SearchProperties {
 
     private fun groupNames(g: VaultModel.Group): List<String> = listOf(g.name) + g.groups.flatMap { groupNames(it) }
 
-    private fun ids(index: VaultIndex, query: String) = index.rows(Chip.All, query).map { it.id }.toSet()
+    private fun ids(index: VaultIndex, query: String) = index.rows(VaultView.All, query).map { it.id }.toSet()
 
     @Test
     fun `word order, an added word and an excluded word keep their rules`() = runBlocking<Unit> {

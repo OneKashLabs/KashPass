@@ -103,6 +103,37 @@ class SessionHolderTest {
         assertEquals(VaultTarget.REMEMBERED, sessions.current.value!!.target)
     }
 
+    @Test
+    fun `a save or reload keeps the unlock's token, a backup, leaving one and a new unlock get another`() = runBlocking<Unit> {
+        val sessions = SessionHolder()
+        val opener = FakeVaultOpener()
+        val coordinator = SaveCoordinator(sessions, FakeVaultSaver(), opener, CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        val bytes = TestVaults.bytes(aesRounds = 1_000UL)
+        suspend fun unlock() = TestVaults.unlock(bytes).let { sessions.set(Unlocked(TestVaults.LOCATION, it.session, it.kdf, false)) }
+        fun token() = sessions.current.value!!.token
+        unlock()
+        val file = token()
+        coordinator.save(sessions.current.value!!.session.opened.document).await()
+        assertSame("save", file, token())
+        coordinator.reload()
+        assertSame("reload", file, token())
+        val seen = mutableListOf(file)
+        suspend fun assertNew(step: String, action: suspend () -> Unit) {
+            action()
+            assertTrue(step, seen.none { it === token() })
+            seen += token()
+        }
+        assertNew("backup") { coordinator.openBackup(BACKUP) }
+        assertNew("the same backup again") { coordinator.openBackup(BACKUP) }
+        assertNew("closed") { coordinator.closeBackup() }
+        assertNew("backup before a reload") { coordinator.openBackup(BACKUP) }
+        assertNew("a reload that leaves the backup") { coordinator.reload() }
+        assertNew("new unlock") {
+            sessions.lock()
+            unlock()
+        }
+    }
+
     private companion object {
         val BACKUP = BackupInfo("b", Instant.parse("2026-10-19T10:00:00Z"), 1, BackupKind.OPENED, "0".repeat(64))
     }

@@ -19,7 +19,7 @@ import org.onekash.kashpass.vault.edit.EditFixtures.group
 import org.onekash.kashpass.vault.edit.EditFixtures.id
 import org.onekash.kashpass.vault.edit.EditFixtures.reopened
 import org.onekash.kashpass.vault.edit.EditFixtures.string
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.otp.OtpAlgorithm
 import org.onekash.kashpass.vault.otp.OtpChange
 import org.onekash.kashpass.vault.otp.OtpInput
@@ -82,7 +82,7 @@ class EntryEditsOtpTest {
         assertEquals(historyCount(before) + 1, historyCount(after))
         // The saved file reads back with the new code.
         val reread = reopened(after)
-        val details = EditFixtures.index(reread).let { it.details(it.rows(Chip.All, "").single().id)!! }
+        val details = EditFixtures.index(reread).let { it.details(it.rows(VaultView.All, "").single().id)!! }
         assertEquals(setup(key).spec().code(1_766_000_000), assertIs<OtpReading.Code>(details.oneTimeCode).spec.code(1_766_000_000))
     }
 

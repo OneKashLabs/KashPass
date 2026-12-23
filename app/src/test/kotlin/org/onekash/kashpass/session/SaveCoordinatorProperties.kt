@@ -35,7 +35,7 @@ import org.onekash.kashpass.vault.doc.VaultDocument
 import org.onekash.kashpass.vault.edit.EditResult
 import org.onekash.kashpass.vault.edit.EntryDraft
 import org.onekash.kashpass.vault.edit.EntryEdits
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.open.OpenResult
 import org.onekash.kashpass.vault.open.VaultOpener
 import org.onekash.kashpass.vault.open.VaultSession
@@ -685,8 +685,8 @@ class SaveCoordinatorProperties {
         fun kindOf(result: SaveResult): String = result::class.simpleName!!
 
         fun contentOf(session: VaultSession) = Content(
-            session.index.rows(Chip.All, "").associate { it.id to Entry(it.title.orEmpty(), false) } +
-                session.index.rows(Chip.RecycleBin, "").associate { it.id to Entry(it.title.orEmpty(), true) },
+            session.index.rows(VaultView.All, "").associate { it.id to Entry(it.title.orEmpty(), false) } +
+                session.index.rows(VaultView.RecycleBin, "").associate { it.id to Entry(it.title.orEmpty(), true) },
         )
 
         // The content of [bytes] opened with the test password, or null when they don't open.

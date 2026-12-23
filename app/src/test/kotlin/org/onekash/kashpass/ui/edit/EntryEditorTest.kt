@@ -15,9 +15,18 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertEquals
 import androidx.compose.ui.test.assertAll
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import org.robolectric.annotation.GraphicsMode
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,8 +39,6 @@ import org.onekash.kashpass.vault.testing.TestVaults
 import kotlinx.coroutines.runBlocking
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.test.hasProgressBarRangeInfo
 import org.junit.Assert.assertTrue
 
 @Config(qualifiers = "w411dp-h891dp")
@@ -46,7 +53,7 @@ class EntryEditorTest {
 
     private val calls = mutableListOf<String>()
     private val password = TextFieldState("hunter2")
-    private val groups = listOf(GroupChoice("root", "Database", true), GroupChoice("g1", "Email", false), GroupChoice("g2", "Work / Email", false))
+    private val groups = listOf(GroupChoice("root", "Database", 0), GroupChoice("g1", "Email", 1), GroupChoice("g2", "Work / Email", 2))
 
     private val otpKey = TextFieldState()
 
@@ -124,6 +131,12 @@ class EntryEditorTest {
     }
 
     @Test
+    fun `the rows without a box are as high as a field's box`() {
+        show(editing())
+        for (row in listOf("Generate password", "Two-step verification (TOTP)")) rule.onNodeWithText(row).assertHeightIsAtLeast(56.dp)
+    }
+
+    @Test
     fun `a bad period shows under the key with Other settings closed, and Save is off`() {
         show2 { editing().copy(otp = OtpEditorState(setupOpen = true, keyOpen = true, keyValid = true, period = "")) }
         rule.onNodeWithText("Set a period of 1 to 86400 seconds in Other settings.").performScrollTo().assertExists()
@@ -189,18 +202,18 @@ class EntryEditorTest {
     }
 
     @Test
-    fun `the generator row, save and close reach their actions`() {
+    fun `the generator row, Save and Cancel reach their actions`() {
         show(editing())
         rule.onNodeWithText("Generate password").performClick()
         rule.onNodeWithTag(SAVE_TAG).performClick()
-        rule.onNodeWithContentDescription("Close without saving").performClick()
+        rule.onNodeWithText("Cancel").performClick()
         assertEquals(listOf("options", "save", "close"), calls)
     }
 
     @Test
-    fun `after a first close with changes the close button reads Discard and discards on tap`() {
+    fun `after a first close with changes Cancel reads Discard and discards on tap`() {
         show(editing().copy(discardConfirm = true))
-        rule.onNodeWithContentDescription("Close without saving").assertDoesNotExist()
+        rule.onNodeWithText("Cancel").assertDoesNotExist()
         rule.onNodeWithText("Discard?").performClick()
         assertEquals(listOf("close"), calls)
     }
@@ -208,24 +221,18 @@ class EntryEditorTest {
     @Test
     fun `the one-time code switch follows the open generator options and comes before the URL`() {
         show(editing().copy(generator = GeneratorState(open = true)))
-        val generate = rule.onNodeWithText("Very strong", substring = true).fetchSemanticsNode().boundsInRoot
-        val switch = rule.onNodeWithText("Two-step verification (TOTP)").fetchSemanticsNode().boundsInRoot
-        val url = rule.onNodeWithText("URL").fetchSemanticsNode().boundsInRoot
+        val generate = rule.onNodeWithText("Very strong", substring = true).getUnclippedBoundsInRoot()
+        val switch = rule.onNodeWithText("Two-step verification (TOTP)").getUnclippedBoundsInRoot()
+        val url = rule.onNodeWithText("URL").getUnclippedBoundsInRoot()
         assertTrue("the switch sits below the generator", generate.bottom <= switch.top)
         assertTrue("the switch sits above the URL", switch.bottom <= url.top)
     }
 
     @Test
-    fun `while saving every control is disabled and Saving shows in the top bar`() {
+    fun `while saving every control of the form is disabled`() {
         show(editing(saving = true))
-        val saving = rule.onNodeWithText("Saving…").fetchSemanticsNode().boundsInRoot
-        val title = rule.onNodeWithText("Title").fetchSemanticsNode().boundsInRoot
-        assertTrue("Saving… sits above the form, in the top bar", saving.bottom <= title.top)
-        rule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
-        rule.onNodeWithTag(SAVE_TAG).assertDoesNotExist()
         rule.onNodeWithText("Generate password").assertIsNotEnabled()
         rule.onNodeWithContentDescription("Show password").assertIsNotEnabled()
-        rule.onNodeWithContentDescription("Close without saving").assertIsNotEnabled()
     }
 
     @Test
@@ -253,6 +260,49 @@ class EntryEditorTest {
         for (text in listOf("T", "U", "Generate password", "https://u", "N")) rule.onNodeWithText(text).performScrollTo().assertExists()
     }
 
+
+    private fun lines(text: String): TextLayoutResult {
+        val layouts = mutableListOf<TextLayoutResult>()
+        rule.onNode(hasText(text) and SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w360dp-h2000dp", fontScale = 2.0f)
+    fun `at 200 percent font size on a narrow screen the code setup's buttons and choices show whole on one line`() {
+        var otp by mutableStateOf(OtpEditorState(setupOpen = true))
+        show2 { editing().copy(otp = otp) }
+        fun assertWhole(vararg texts: String) {
+            for (text in texts) lines(text).let { assertEquals(text, listOf(1, false), listOf(it.lineCount, it.isLineEllipsized(0))) }
+        }
+        assertWhole("Scan QR code", "Choose image", "Enter key")
+        otp = OtpEditorState(setupOpen = true, keyOpen = true, settingsOpen = true)
+        rule.waitForIdle()
+        assertWhole("Choose image", "SHA-1", "SHA-256", "SHA-512", "6", "7", "8")
+    }
+
+    // Checks that both labels show whole in buttons of one width, side by side or Choose image
+    // above Enter key.
+    private fun assertCodeButtons(sideBySide: Boolean) {
+        show(editing().copy(otp = OtpEditorState(setupOpen = true)))
+        for (text in listOf("Choose image", "Enter key")) assertEquals("$text is cut", false, lines(text).isLineEllipsized(0))
+        val image = rule.onNodeWithText("Choose image").getUnclippedBoundsInRoot()
+        val key = rule.onNodeWithText("Enter key").getUnclippedBoundsInRoot()
+        assertEquals((image.right - image.left).value, (key.right - key.left).value, 1f)
+        if (sideBySide) assertEquals(image.top, key.top) else assertTrue("$image $key", key.top >= image.bottom)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w360dp-h2000dp-xxhdpi")
+    fun `Choose image and Enter key share one row at the normal font size`() = assertCodeButtons(sideBySide = true)
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w360dp-h2000dp-xxhdpi", fontScale = 1.15f)
+    fun `Choose image is above Enter key when it needs more than half the row`() = assertCodeButtons(sideBySide = false)
 
     private fun editorInfoOf(view: android.view.View): android.view.inputmethod.EditorInfo {
         val info = android.view.inputmethod.EditorInfo()
@@ -287,9 +337,14 @@ class EntryEditorTest {
 
     @Test
     fun `every editor field opts out of autofill`() {
-        show(editing())
-        val fields = rule.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).fetchSemanticsNodes()
-        assertEquals(5, fields.size)
-        rule.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).assertAll(androidx.compose.ui.test.SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.ContentDataType, androidx.compose.ui.autofill.ContentDataType.None))
+        var state by mutableStateOf(editing())
+        show2 { state }
+        fun assertNone(count: Int) = rule.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).assertCountEquals(count).assertAll(androidx.compose.ui.test.SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.ContentDataType, androidx.compose.ui.autofill.ContentDataType.None))
+        assertNone(5)
+        for (open in listOf(editing().copy(groupName = "Travel"), editing().copy(tags = TagEditorState(input = "tr")))) {
+            state = open
+            rule.waitForIdle()
+            assertNone(6)
+        }
     }
 }

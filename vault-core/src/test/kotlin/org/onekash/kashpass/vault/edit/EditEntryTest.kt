@@ -18,7 +18,7 @@ import org.onekash.kashpass.vault.edit.EditFixtures.id
 import org.onekash.kashpass.vault.edit.EditFixtures.reopened
 import org.onekash.kashpass.vault.edit.EditFixtures.time
 import org.onekash.kashpass.vault.edit.EditFixtures.xml
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 
 class EditEntryTest {
 
@@ -178,7 +178,7 @@ class EditEntryTest {
     @Test
     fun `the index of the edited document shows the change`() {
         val edited = assertIs<EditResult.Changed>(EntryEdits.edit(vault, id(1), draft().with(title = "Savings"), NOW)).document
-        assertEquals(listOf("Mail", "Savings"), EditFixtures.index(reopened(edited)).rows(Chip.All, "").map { it.title })
-        assertTrue(EditFixtures.index(vault).rows(Chip.All, "").any { it.title == "Bank" })
+        assertEquals(listOf("Mail", "Savings"), EditFixtures.index(reopened(edited)).rows(VaultView.All, "").map { it.title })
+        assertTrue(EditFixtures.index(vault).rows(VaultView.All, "").any { it.title == "Bank" })
     }
 }

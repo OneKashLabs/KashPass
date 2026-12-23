@@ -1,5 +1,15 @@
 package org.onekash.kashpass.ui.browse
 
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.FontScale
+import androidx.compose.ui.test.WindowInsets
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.then
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.compose.ui.test.hasContentDescription
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -8,6 +18,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -15,7 +28,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
-import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -66,11 +79,13 @@ import org.onekash.kashpass.ui.browse.LIST_TAG
 import org.onekash.kashpass.ui.theme.KashPassTheme
 import org.onekash.kashpass.vault.header.Argon2Variant
 import org.onekash.kashpass.vault.header.KdfSettings
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.MenuItem
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.testing.FakeVaultOpener
 import org.onekash.kashpass.vault.testing.TestVaults
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -112,7 +127,7 @@ class BrowseScreenTest {
                     BrowseScreen(
                         state = it,
                         onQueryChange = vm::setQuery,
-                        onSelectChip = vm::selectChip,
+                        onSelectView = vm::selectView,
                         onOpenEntry = vm::openEntry,
                         onCloseEntry = vm::closeEntry,
                         onToggleReveal = vm::toggleReveal,
@@ -130,6 +145,14 @@ class BrowseScreenTest {
 
     private fun search(text: String) = field.performTextInput(text)
 
+    private fun title(name: String) = rule.onNode(hasText(name) and hasStateDescription("Collapsed"))
+
+    private fun choose(view: String) {
+        rule.onNode(hasStateDescription("Collapsed")).performClick()
+        rule.onNode(hasText(view) and isSelectable()).performScrollTo().performClick()
+        rule.waitForIdle()
+    }
+
     @Test
     fun `data after the end of the file shows a dismissible row`() {
         show(bytesAfterEnd = true)
@@ -139,14 +162,14 @@ class BrowseScreenTest {
     }
 
     @Test
-    fun `rows show title, user name and group, untitled entries read (untitled), All is selected`() {
+    fun `rows show title, user name and group, untitled entries read (untitled), under All entries`() {
         show()
         rule.onNodeWithText("Example Mail").assertExists()
         rule.onNodeWithText("alice · Email").assertExists()
         rule.onNodeWithText("admin").assertExists()
         rule.onNodeWithText("(untitled)").assertExists()
         rule.onNodeWithText("nobody · Banking").assertExists()
-        rule.onNodeWithText("All").assertIsSelected()
+        title("All entries").assertExists()
         rule.onNodeWithText("Old Bank").assertDoesNotExist()
     }
 
@@ -162,9 +185,9 @@ class BrowseScreenTest {
     @Test
     fun `a selected group drops headers and the repeated group name, and shows a count`() {
         show()
-        rule.onNodeWithText("Banking").performClick()
+        choose("Banking")
         rule.onNode(isHeading() and hasText("E")).assertDoesNotExist()
-        rule.onNodeWithText("2 entries").assertExists()
+        rule.onNode(hasText("Banking") and hasContentDescription("2 entries")).assertExists()
         rule.onNodeWithText("bob").assertExists()
         rule.onNodeWithText("bob · Banking").assertDoesNotExist()
     }
@@ -255,14 +278,14 @@ class BrowseScreenTest {
     }
 
     @Test
-    fun `an accessibility click on a row and a chip tap also clear the field's focus`() {
+    fun `an accessibility click on a row and opening the menu also clear the field's focus`() {
         show()
         rule.onNodeWithText("Router").performSemanticsAction(SemanticsActions.OnClick)
         field.assertIsNotFocused()
         rule.runOnIdle { vm.closeEntry() }
         field.performClick()
         field.assertIsFocused()
-        rule.onNodeWithText("Banking").performClick()
+        rule.onNode(hasStateDescription("Collapsed")).performClick()
         field.assertIsNotFocused()
     }
 
@@ -299,24 +322,283 @@ class BrowseScreenTest {
     }
 
     @Test
-    fun `a group chip filters the list, Parent and Name chips tell same-named groups apart`() {
+    fun `a chosen group filters the list, and the title tells same-named groups apart`() {
         show()
-        rule.onNodeWithText("Root / Email").assertExists()
-        rule.onNodeWithText("Work / Email").performClick()
+        rule.onNode(hasStateDescription("Collapsed")).performClick()
+        rule.onAllNodes(hasText("Email") and isSelectable()).assertCountEquals(2)
+        rule.onAllNodes(hasText("Email") and isSelectable())[1].performClick()
+        title("Work / Email").assertExists()
         rule.onNodeWithText("Work Mail").assertExists()
         rule.onNodeWithText("Example Mail").assertDoesNotExist()
-        rule.onNodeWithText("All").performClick()
+        choose("All entries")
         rule.onNodeWithText("Example Mail").assertExists()
     }
 
     @Test
-    fun `the Recycle bin chip shows only the bin's entries, with a count`() {
+    fun `the Recycle bin shows only the bin's entries, with a count`() {
         show()
-        rule.onNodeWithText("Recycle bin").performClick()
+        choose("Recycle bin")
         rule.onNodeWithText("Old Bank").assertExists()
         rule.onNodeWithText("dave").assertExists()
-        rule.onNodeWithText("1 entry").assertExists()
+        rule.onNode(hasText("Recycle bin") and hasContentDescription("1 entry")).assertExists()
         rule.onNodeWithText("Example Mail").assertDoesNotExist()
+    }
+
+    @Test
+    fun `One-time codes lists entries with a code and shows no code`() {
+        show()
+        choose("One-time codes")
+        title("One-time codes").assertExists()
+        rule.onNodeWithText("alice · Email").assertExists()
+        rule.onNodeWithText("Router").assertDoesNotExist()
+        rule.onAllNodes(hasText("One-time code")).assertCountEquals(0)
+    }
+
+    @Test
+    fun `a query turns the title into Results with the number of matches, and clearing it restores the view`() {
+        show()
+        choose("Banking")
+        search("mail")
+        rule.onNodeWithText("Results").assertExists()
+        rule.onNodeWithContentDescription("2 matches").assertExists()
+        rule.onNode(hasStateDescription("Collapsed")).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Settings").assertExists()
+        rule.onNodeWithContentDescription("Clear search").performClick()
+        title("Banking").assertExists()
+    }
+
+    @Test
+    fun `the menu opens over a list that doesn't move and drops the field's focus`() {
+        show()
+        field.assertIsFocused()
+        val before = rule.onNodeWithText("Router").getUnclippedBoundsInRoot()
+        rule.onNode(hasStateDescription("Collapsed")).performClick()
+        rule.onNode(hasStateDescription("Expanded")).assertExists()
+        field.assertIsNotFocused()
+        assertEquals(before, rule.onNodeWithText("Router").getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun `a view whose rows are gone says No entries here and keeps its title, an empty vault has no menu`() {
+        var state by mutableStateOf(emptyState().copy(vaultEmpty = false, selectedView = VaultView.OneTimeCodes))
+        rule.setContent { KashPassTheme { showState(state) } }
+        rule.onNodeWithText("No entries here").assertExists()
+        title("One-time codes").assertExists()
+        state = emptyState()
+        rule.onNodeWithText("No entries in this vault").assertExists()
+        rule.onNodeWithText("All entries").assertExists()
+        rule.onNode(hasStateDescription("Collapsed")).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Settings").assertExists()
+    }
+
+    private fun rows(count: Int) = (1..count).map { org.onekash.kashpass.vault.index.EntryRow("$it", "Entry $it", "user", null, false) }
+
+    // Colours at the right edge of the title row, the list and the bottom bar, outside the
+    // title's ripple.
+    private fun edgeColors(): List<Color> {
+        rule.waitForIdle()
+        val pixels = rule.onAllNodes(androidx.compose.ui.test.isRoot())[0].captureToImage().toPixelMap()
+        val middle = { node: androidx.compose.ui.test.SemanticsNodeInteraction -> with(rule.density) { ((bounds(node).top + bounds(node).bottom) / 2).roundToPx() } }
+        return listOf(middle(gear), pixels.height / 2, middle(field)).map { pixels[pixels.width - 2, it] }
+    }
+
+    private val viewsMenu = listOf(MenuItem(VaultView.All, null, 0, 40), MenuItem(VaultView.OneTimeCodes, null, 0, 40))
+
+    // [close] runs with the menu open and closes it; the dimming must end with it.
+    private fun assertDimsUntil(close: () -> Unit, state: () -> BrowseUiState = { full.copy(menu = viewsMenu) }) {
+        showInset(state, top = 24, bottom = 24)
+        val before = edgeColors()
+        rule.onNode(hasStateDescription("Collapsed")).performClick()
+        val open = edgeColors()
+        assertEquals("the title row keeps its colour", before[0], open[0])
+        for (i in 1..2) assertTrue("$i: ${before[i]} ${open[i]}", open[i].luminance() < before[i].luminance() / 2)
+        close()
+        rule.waitForIdle()
+        rule.onNodeWithTag(VIEWS_MENU_TAG).assertDoesNotExist()
+        assertEquals(before, edgeColors())
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `the open menu dims the list and the bar until a view is chosen`() =
+        assertDimsUntil({ rule.onNode(isSelectable() and hasText("One-time codes")).performClick() })
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `the dimming ends on Back`() = assertDimsUntil({ androidx.test.espresso.Espresso.pressBack() })
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `the dimming ends when a search takes the title's place, and the menu stays closed after it`() {
+        var state by mutableStateOf(full.copy(menu = viewsMenu))
+        assertDimsUntil({ state = state.copy(query = "user", searching = true) }) { state }
+        state = full.copy(menu = viewsMenu)
+        rule.onNode(hasStateDescription("Collapsed")).assertExists()
+        rule.onNodeWithTag(VIEWS_MENU_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `the dimming ends when a reload leaves the vault without a menu`() {
+        var state by mutableStateOf(full.copy(menu = viewsMenu))
+        assertDimsUntil({ state = emptyState() }) { state }
+    }
+
+    // The menu is in its own window: compare positions on the screen.
+    private fun assertUnderTitleStart(width: Int) {
+        showInset({ full.copy(menu = viewsMenu) }, top = 24, side = 48)
+        rule.onNode(hasStateDescription("Collapsed")).performClick()
+        rule.waitForIdle()
+        val title = rule.onNode(hasStateDescription("Expanded")).fetchSemanticsNode()
+        val menu = rule.onNodeWithTag(VIEWS_MENU_TAG).fetchSemanticsNode()
+        with(rule.density) {
+            assertEquals(12f, (menu.positionOnScreen.x - title.positionOnScreen.x).toDp().value, 1f)
+            assertEquals(width.toFloat(), menu.size.width.toDp().value, 1f)
+            assertEquals(6f, (menu.positionOnScreen.y - title.positionOnScreen.y - title.size.height).toDp().value, 1f)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h360dp-land")
+    fun `in landscape the menu starts under the title, clear of the navigation bar`() = assertUnderTitleStart(480)
+
+    @Test
+    @Config(qualifiers = "w400dp-h800dp")
+    fun `in a narrow window the menu keeps clear of bars at both sides`() = assertUnderTitleStart(400 - 96 - 24)
+
+    private val full = emptyState().copy(vaultEmpty = false, rows = rows(40), canEdit = true)
+
+    // Shows [state] on a screen of the test's size with these window insets, in dp.
+    private fun showInset(state: () -> BrowseUiState, top: Int = 0, side: Int = 0, bottom: Int = 0, keyboard: () -> Int = { 0 }, fontScale: Float = 1f) {
+        rule.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val px = { dp: Int -> with(density) { dp.dp.roundToPx() } }
+            val insets = androidx.core.view.WindowInsetsCompat.Builder()
+                .setInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars(), androidx.core.graphics.Insets.of(px(side), px(top), px(side), px(bottom)))
+                .setInsets(androidx.core.view.WindowInsetsCompat.Type.ime(), androidx.core.graphics.Insets.of(0, 0, 0, px(keyboard())))
+                .build()
+            DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(insets) then DeviceConfigurationOverride.FontScale(fontScale)) {
+                KashPassTheme { showState(state()) }
+            }
+        }
+    }
+
+    private fun bounds(node: androidx.compose.ui.test.SemanticsNodeInteraction) = node.getUnclippedBoundsInRoot()
+    private val add get() = rule.onNodeWithContentDescription("Add entry")
+    private val gear get() = rule.onNodeWithContentDescription("Settings")
+    private val list get() = rule.onNodeWithTag(LIST_TAG)
+
+    @Test
+    fun `search and Add are at the bottom above the navigation bar, and the last row scrolls above them`() {
+        showInset({ full }, top = 24, bottom = 40)
+        val root = bounds(rule.onAllNodes(androidx.compose.ui.test.isRoot())[0])
+        assertTrue(bounds(field).top > root.bottom / 2)
+        assertTrue(bounds(field).bottom <= root.bottom - 40.dp)
+        assertTrue(bounds(add).bottom <= root.bottom - 40.dp)
+        assertTrue(bounds(add).left >= bounds(field).right)
+        assertTrue("no row is drawn behind the bar", bounds(list).bottom <= bounds(field).top)
+        list.performScrollToNode(hasText("Entry 40"))
+        assertTrue(bounds(rule.onNodeWithText("Entry 40")).bottom <= bounds(field).top)
+    }
+
+    @Test
+    fun `the bar sits right above the keyboard, and No matches shows in the space above it`() {
+        var keyboard by mutableStateOf(0)
+        var state by mutableStateOf(full)
+        showInset({ state }, bottom = 24, keyboard = { keyboard })
+        val root = bounds(rule.onAllNodes(androidx.compose.ui.test.isRoot())[0])
+        val gap = root.bottom - 24.dp - bounds(field).bottom
+        keyboard = 300
+        rule.waitForIdle()
+        assertEquals("the keyboard covers the navigation bar", (root.bottom - 300.dp - gap).value, bounds(field).bottom.value, 1f)
+        state = full.copy(query = "zzz", searching = true, rows = emptyList())
+        rule.waitForIdle()
+        val message = bounds(rule.onNodeWithText("No matches for \"zzz\""))
+        assertTrue(message.bottom < bounds(field).top)
+        assertTrue(message.top > bounds(gear).bottom)
+    }
+
+    @Test
+    fun `Add is hidden while searching and in a vault that can't be saved, disabled while a save runs`() {
+        var state by mutableStateOf(full)
+        rule.setContent { KashPassTheme { showState(state) } }
+        add.assertIsEnabled()
+        val narrow = bounds(field).width
+        state = full.copy(canEdit = false)
+        add.assertIsNotEnabled()
+        assertEquals("the field doesn't move while a save runs", narrow, bounds(field).width)
+        state = full.copy(query = "e", searching = true)
+        add.assertDoesNotExist()
+        assertTrue(bounds(field).width > narrow)
+        state = full.copy(canEdit = false, readOnly = ReadOnlyBanner(ReadOnlyReason.PROVIDER_READ_ONLY, null))
+        add.assertDoesNotExist()
+        assertTrue(bounds(field).width > narrow)
+    }
+
+    @Test
+    fun `banners and the fingerprint offer sit between the top row and the list`() {
+        rule.setContent { KashPassTheme { showState(full.copy(biometricOffer = true, bytesAfterEnd = true)) } }
+        for (text in listOf("Turn on", "This file has extra data after its end; saving removes it")) {
+            val banner = bounds(rule.onNodeWithText(text))
+            assertTrue(text, banner.top >= bounds(gear).bottom && banner.bottom <= bounds(list).top)
+        }
+    }
+
+    @Test
+    fun `Undo shows above the bar`() {
+        showInset({ full.copy(pendingDeletes = 1) }, bottom = 24, keyboard = { 300 })
+        val undo = bounds(rule.onNodeWithText("Undo"))
+        assertTrue(undo.bottom <= bounds(field).top)
+        assertTrue(undo.top > bounds(gear).bottom)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w360dp-h640dp")
+    fun `at twice the font size on a narrow screen nothing in the bars is cut and every target is 48 dp`() {
+        showInset({ full.copy(selectedView = VaultView.OneTimeCodes) }, fontScale = 2f)
+        val root = bounds(rule.onAllNodes(androidx.compose.ui.test.isRoot())[0])
+        for (node in listOf(rule.onNode(hasStateDescription("Collapsed")), gear, field, add)) {
+            val b = bounds(node)
+            assertTrue("$b", b.left >= 0.dp && b.right <= root.right && b.top >= 0.dp && b.bottom <= root.bottom)
+            val touch = node.fetchSemanticsNode().touchBoundsInRoot
+            with(rule.density) { assertTrue("$touch", touch.height.toDp() >= 47.5.dp && touch.width.toDp() >= 47.5.dp) }
+        }
+        val count = bounds(rule.onNode(hasContentDescription("40 entries") and hasText("40"), useUnmergedTree = true))
+        assertTrue(count.right <= bounds(gear).left)
+        assertTrue(count.width >= 24.dp)
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h360dp-land")
+    fun `in landscape the bars stay clear of the sides and the field shows with the keyboard open`() {
+        showInset({ full }, top = 24, side = 48, keyboard = { 200 })
+        val root = bounds(rule.onAllNodes(androidx.compose.ui.test.isRoot())[0])
+        for (node in listOf(rule.onNode(hasStateDescription("Collapsed")), gear, field, add)) {
+            assertTrue(bounds(node).left >= 48.dp)
+            assertTrue(bounds(node).right <= root.right - 48.dp)
+        }
+        assertTrue(bounds(gear).top >= 24.dp)
+        assertTrue(bounds(field).bottom <= root.bottom - 200.dp)
+        assertTrue(bounds(field).top >= bounds(gear).bottom)
+    }
+
+    @Test
+    fun `a screen reader goes title, Settings, list, search, Add`() {
+        rule.setContent { KashPassTheme { showState(full) } }
+        // Compose reads top to bottom, and left to right in one line, unless told otherwise.
+        assertTrue(bounds(rule.onNode(hasStateDescription("Collapsed"))).right <= bounds(gear).left)
+        assertTrue(bounds(gear).bottom <= bounds(list).top)
+        assertTrue(bounds(list).bottom <= bounds(field).top)
+        assertTrue(bounds(field).right <= bounds(add).left)
+        assertTrue("no traversal override", rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.TraversalIndex)).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `the field keeps its name while it holds a query`() {
+        show()
+        search("mail")
+        field.assert(hasContentDescription("Search entries"))
     }
 
     @Test
@@ -388,12 +670,12 @@ class BrowseScreenTest {
     }
 
     private fun emptyState() = BrowseUiState(
-        chips = listOf(Chip.All), selectedChip = Chip.All, query = "", searching = false, letterHeaders = false,
+        menu = emptyList(), selectedView = VaultView.All, query = "", searching = false, letterHeaders = false,
         groupInRows = true, rows = emptyList(), vaultEmpty = true, weakKdf = null, openEntry = null, revealed = emptySet(),
     )
 
     @Test
-    fun `typing filters, no match says so, and clearing returns to the chip`() {
+    fun `typing filters, no match says so, and clearing returns to the list`() {
         show()
         search("a-1234")
         rule.onNodeWithText("Example Mail").assertExists()
@@ -508,8 +790,8 @@ class BrowseScreenTest {
     @Test
     fun `weak Argon2 settings use the iterations and MiB wording, and the gear opens Settings`() {
         val state = BrowseUiState(
-            chips = listOf(Chip.All),
-            selectedChip = Chip.All,
+            menu = emptyList(),
+            selectedView = VaultView.All,
             query = "",
             searching = false,
             letterHeaders = false,
@@ -537,7 +819,7 @@ class BrowseScreenTest {
     @Test
     fun `the Undo snackbar follows the pending count and Undo restores`() {
         val base = BrowseUiState(
-            chips = listOf(Chip.All), selectedChip = Chip.All, query = "", searching = false, letterHeaders = false,
+            menu = emptyList(), selectedView = VaultView.All, query = "", searching = false, letterHeaders = false,
             groupInRows = true, rows = emptyList(), vaultEmpty = true, weakKdf = null, openEntry = null, revealed = emptySet(),
         )
         var state by mutableStateOf(base.copy(pendingDeletes = 1))
@@ -573,7 +855,7 @@ class BrowseScreenTest {
             org.onekash.kashpass.vault.index.EntryRow("2", "New card", "amy", null, false, expiry = now.plusSeconds(86_400 * 30L)),
         )
         val state = BrowseUiState(
-            chips = listOf(Chip.All), selectedChip = Chip.All, query = "", searching = false, letterHeaders = false,
+            menu = emptyList(), selectedView = VaultView.All, query = "", searching = false, letterHeaders = false,
             groupInRows = false, rows = rows, vaultEmpty = false, weakKdf = null, openEntry = null, revealed = emptySet(), now = now,
         )
         rule.setContent {
@@ -589,7 +871,7 @@ class BrowseScreenTest {
     @Test
     fun `another message hides Undo while the deletes stay pending`() {
         val base = BrowseUiState(
-            chips = listOf(Chip.All), selectedChip = Chip.All, query = "", searching = false, letterHeaders = false,
+            menu = emptyList(), selectedView = VaultView.All, query = "", searching = false, letterHeaders = false,
             groupInRows = true, rows = emptyList(), vaultEmpty = true, weakKdf = null, openEntry = null, revealed = emptySet(),
             pendingDeletes = 1,
         )
@@ -608,7 +890,7 @@ class BrowseScreenTest {
 
     private fun showMessages(): kotlinx.coroutines.flow.MutableSharedFlow<org.onekash.kashpass.ui.format.UiMessage> {
         val state = BrowseUiState(
-            chips = listOf(Chip.All), selectedChip = Chip.All, query = "", searching = false, letterHeaders = false,
+            menu = emptyList(), selectedView = VaultView.All, query = "", searching = false, letterHeaders = false,
             groupInRows = true, rows = emptyList(), vaultEmpty = true, weakKdf = null, openEntry = null, revealed = emptySet(),
         )
         val messages = kotlinx.coroutines.flow.MutableSharedFlow<org.onekash.kashpass.ui.format.UiMessage>(extraBufferCapacity = 1)
@@ -689,7 +971,7 @@ class BrowseScreenTest {
         var notNow = 0
         var shown = 0
         val state = BrowseUiState(
-            chips = listOf(Chip.All), selectedChip = Chip.All, query = "", searching = false, letterHeaders = false, groupInRows = true,
+            menu = emptyList(), selectedView = VaultView.All, query = "", searching = false, letterHeaders = false, groupInRows = true,
             rows = emptyList(), vaultEmpty = true, weakKdf = null, openEntry = null, revealed = emptySet(), biometricOffer = true,
         )
         rule.setContent {
@@ -711,7 +993,7 @@ class BrowseScreenTest {
 
     private fun showWorking(working: Boolean, enabling: Boolean = false) {
         val state = BrowseUiState(
-            chips = listOf(Chip.All), selectedChip = Chip.All, query = "", searching = false, letterHeaders = false, groupInRows = true,
+            menu = emptyList(), selectedView = VaultView.All, query = "", searching = false, letterHeaders = false, groupInRows = true,
             rows = emptyList(), vaultEmpty = true, weakKdf = null, openEntry = null, revealed = emptySet(),
             biometricOffer = enabling, working = working, enabling = enabling,
         )
@@ -723,9 +1005,11 @@ class BrowseScreenTest {
     }
 
     @Test
-    fun `a bar under the search bar shows while the app works on the file`() {
+    fun `a bar under the top row shows while the app works on the file`() {
         showWorking(working = true)
-        rule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
+        val bar = bounds(rule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)))
+        val row = bounds(rule.onNodeWithText("All entries"))
+        assertTrue("$bar $row", bar.top >= row.bottom && bar.top <= 60.dp)
     }
 
     @Test

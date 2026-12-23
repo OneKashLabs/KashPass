@@ -1,15 +1,18 @@
 package org.onekash.kashpass.vault.keepass2
 
 import java.io.File
+import java.time.Instant
 import kotlin.test.fail
 import org.onekash.kashpass.vault.corpus.Corpus
 import org.onekash.kashpass.vault.corpus.CorpusCase
 import org.onekash.kashpass.vault.corpus.Spec
 import org.onekash.kashpass.vault.doc.ContainerDecode
 import org.onekash.kashpass.vault.doc.ContainerRig
+import org.onekash.kashpass.vault.doc.DocumentIds
 import org.onekash.kashpass.vault.doc.VaultXmlCodec
 import org.onekash.kashpass.vault.doc.encodeBytes
 import org.onekash.kashpass.vault.doc.InteropRoundTrip
+import org.onekash.kashpass.vault.edit.EntryEdits
 import org.onekash.kashpass.vault.fixtures.Fixtures
 import org.onekash.kashpass.vault.fixtures.Kdbx3Vaults
 import org.onekash.kashpass.vault.fixtures.TestFiles
@@ -66,6 +69,24 @@ object KeePass2Files {
         val read = (ContainerRig.open(f) as? ContainerDecode.Result.Opened)?.read ?: fail("${f.name} does not open")
         val bytes = VaultXmlCodec.encodeBytes(VaultXmlCodec.document(read, TestFiles.credentials(f), ContainerRig.LIMITS))
         return VaultFile(name, bytes, f.mode, f.keyFileName, f.keyFile)
+    }
+
+    /**
+     * Returns KashPass's save of [f], named [name], after every kind of change that organizes
+     * entries: a new password and tags on its first entry outside the recycle bin, which moves
+     * into a new group, and an entry with tags added to that group.
+     */
+    fun organizedSave(f: VaultFile, now: Instant, name: String = "organized-${f.name}"): VaultFile {
+        val document = CompanionRig.open(f).document
+        val first = DocumentIds.entries(document).values.firstOrNull { !EntryEdits.inRecycleBin(document, it.parent!!) }?.child("UUID")!!.text()
+        val ops = listOf(
+            CompanionOp.Edit(first, "Password", "organized-pass"),
+            CompanionOp.SetTags(first, "tag 10, tag 2, Ünï"),
+            CompanionOp.AddGroup(CompanionOp.ADDED_GROUP, "Organized by KashPass"),
+            CompanionOp.Move(first, CompanionOp.ADDED_GROUP),
+            CompanionOp.Add(CompanionOp.ADDED_GROUP, CompanionOp.ADDED, "Added by KashPass", "p", "", "", tags = "new"),
+        )
+        return CompanionRig.run(f, ops, now, name)
     }
 
     /** Returns [items] as a Markdown bullet list. */

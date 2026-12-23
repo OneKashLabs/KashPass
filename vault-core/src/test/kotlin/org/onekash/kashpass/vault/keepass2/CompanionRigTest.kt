@@ -81,7 +81,10 @@ class CompanionRigTest {
     @Test
     fun `action lines percent-encode text as the KeePassLib replay reads it`() {
         assertEquals("edit\tAAAA\tNotes\ta%20b%25%0A%C3%BC", CompanionOp.Edit("AAAA", "Notes", "a b%\nü").line)
-        assertEquals("add\t-\tBBBB\tT\t%\t%\t%", CompanionOp.Add(null, "BBBB", "T", "", "", "").line)
+        assertEquals("add\t-\tBBBB\tT\t%\t%\t%\t%", CompanionOp.Add(null, "BBBB", "T", "", "", "").line)
+        assertEquals("set-tags\tAAAA\ta,%20b", CompanionOp.SetTags("AAAA", "a, b").line)
+        assertEquals("add-group\tBBBB\tNew%20one", CompanionOp.AddGroup("BBBB", "New one").line)
+        assertEquals(listOf("move\tAAAA\t-", "move\tAAAA\tCCCC"), listOf(CompanionOp.Move("AAAA", null).line, CompanionOp.Move("AAAA", "CCCC").line))
         assertTrue(CompanionOp.NoEdit.line == "none")
     }
 }

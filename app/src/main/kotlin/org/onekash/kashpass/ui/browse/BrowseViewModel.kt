@@ -6,7 +6,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -36,26 +35,34 @@ import org.onekash.kashpass.vault.backup.BackupInfo
 import org.onekash.kashpass.vault.doc.ReadOnlyReason
 import org.onekash.kashpass.vault.doc.Saveability
 import org.onekash.kashpass.vault.header.KdfSettings
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.index.EntryDetails
 import org.onekash.kashpass.vault.index.EntryField
+import org.onekash.kashpass.vault.index.EntryHistory
 import org.onekash.kashpass.vault.index.EntryRow
 import org.onekash.kashpass.vault.index.FieldKind
+import org.onekash.kashpass.vault.index.MenuItem
+import org.onekash.kashpass.vault.index.PreviousPassword
 import org.onekash.kashpass.vault.otp.OtpReading
 import org.onekash.kashpass.vault.index.SearchMatch
 import org.onekash.kashpass.vault.index.SearchText
+import org.onekash.kashpass.vault.index.VaultIndex
 import org.onekash.kashpass.vault.open.VaultOpening
 
 /** What the browser shows for the unlocked vault. */
 data class BrowseUiState(
-    val chips: List<Chip>,
-    val selectedChip: Chip,
+    /** The menu of views, with counts ([VaultIndex.menu]). */
+    val menu: List<MenuItem>,
+    val selectedView: VaultView,
     val query: String,
-    /** True when [query] has text, so [rows] are search results and the chips don't apply. */
+    /** True when [query] has text, so [rows] are matches from every view but the recycle bin. */
     val searching: Boolean,
     /** True for the full A to Z list (All, no query), which gets letter headers. */
     val letterHeaders: Boolean,
-    /** True when rows can come from more than one group (All, search), so each names its group. */
+    /**
+     * True when rows can come from more than one group (All, One-time codes, Expired, search), so
+     * each names its group.
+     */
     val groupInRows: Boolean,
     val rows: List<EntryRow>,
     /** True until the screen has given the search field focus once in this unlocked session. */
@@ -73,6 +80,8 @@ data class BrowseUiState(
      * references resolved; null while they are being resolved or when no entry is open.
      */
     val shownFields: Map<String, ShownField>? = null,
+    /** The open entry's previous passwords, or null when it has none or they are not read yet. */
+    val previous: PreviousPasswordsState? = null,
     /** The field whose copy waits for the inline confirm, or null. */
     val copyConfirm: String? = null,
     /** True while the open entry's sheet shows the banner after a one-time code was set up. */
@@ -137,8 +146,10 @@ data class ReadOnlyBanner(
 
 /**
  * Drives the vault browser from [SessionHolder.current]. State lives only in memory (never in
- * saved instance state) and belongs to one session: [uiState] is null while locked, and a new
- * unlock starts again from All with no query, no open entry and nothing revealed.
+ * saved instance state) and belongs to one unlock ([Unlocked.token]): [uiState] is null while
+ * locked, and a new unlock, an opened backup and a closed one start from All with no query, no open
+ * entry and nothing revealed. A save or reload within the unlock keeps the query, the chosen view
+ * and the open entry, masked again with the new session's values. SessionSwapTest pins it.
  */
 class BrowseViewModel(
     private val sessions: SessionHolder,
@@ -174,26 +185,37 @@ class BrowseViewModel(
     private val noDeletes = MutableStateFlow(PendingDeletes(emptyList(), emptySet()))
     private val idle = MutableStateFlow(false)
 
+    // The open entry's fields, by name, with their references resolved, and the passwords it had
+    // before.
+    private class Resolved(val fields: Map<String, ShownField>, val previous: List<PreviousPassword>)
+
     private data class Local(
         val owner: Unlocked?,
         val query: String = "",
-        val chip: Chip = Chip.All,
+        val view: VaultView = VaultView.All,
         val entryId: String? = null,
+        // True when [view]'s group or [entryId] repeats a UUID in the owner's vault. Recorded when
+        // chosen, since the owner's index can't be read once the next session is in place.
+        val viewRepeats: Boolean = false,
+        val entryRepeats: Boolean = false,
         val revealed: Set<String> = emptySet(),
         val codeRevealed: Boolean = false,
-        // The open entry's resolved fields, by field name, for [entryId] once resolved.
-        val shown: Pair<String, Map<String, ShownField>>? = null,
+        // What the sheet shows of [entryId], once read; [withEntry] clears it with the entry.
+        val shown: Resolved? = null,
+        val previousOpen: Boolean = false,
+        val previousRevealed: Set<Int> = emptySet(),
         val copyConfirm: String? = null,
         // The entry whose sheet shows the banner after a one-time code was set up; never stored.
         val codeSetUp: String? = null,
-        val bannerDismissed: Boolean = false,
+        // The weak settings whose banner was dismissed; other weak settings show it again.
+        val dismissedKdf: KdfSettings? = null,
         // Bumped to rebuild the state after Unlocked.searchFocusGiven, olderThan or
         // bytesAfterEndDismissed changes.
         val focusRevision: Int = 0,
     ) {
         // Opens [id] in the sheet (null closes it) with nothing revealed, resolved or confirming
         // and no set-up banner.
-        fun withEntry(id: String?) = copy(entryId = id, revealed = emptySet(), codeRevealed = false, shown = null, copyConfirm = null, codeSetUp = null)
+        fun withEntry(id: String?, repeats: Boolean = false) = copy(entryId = id, entryRepeats = repeats, revealed = emptySet(), codeRevealed = false, shown = null, previousOpen = false, previousRevealed = emptySet(), copyConfirm = null, codeSetUp = null)
     }
 
     private val local = MutableStateFlow(Local(owner = null))
@@ -233,46 +255,62 @@ class BrowseViewModel(
                 }
             }
         }
-        // Drop the query, open entry, revealed names, resolved fields and search results as soon
-        // as the vault locks.
+        // Drop everything built from the old session: all of it at a lock, else what [forSession]
+        // doesn't keep, which is written back here and the open entry resolved again.
         viewModelScope.launch {
-            sessions.current.filter { it == null }.collect {
-                resolving?.cancel()
-                local.value = Local(owner = null)
-                matchesKey = null
-                matchesValue = emptyMap()
+            sessions.current.collect { u ->
+                if (local.value.owner !== u) resolving?.cancel()
+                if (matchesKey?.first !== u) {
+                    matchesKey = null
+                    matchesValue = emptyMap()
+                }
+                if (u == null) {
+                    local.value = Local(owner = null)
+                } else {
+                    change { this }
+                    local.value.let { l -> if (l.entryId != null && l.shown == null) resolve(l.entryId) }
+                }
             }
         }
     }
 
     fun setQuery(query: String) = change { copy(query = query) }
 
-    fun selectChip(chip: Chip) = change { copy(chip = chip) }
+    fun selectView(view: VaultView) = change { index ->
+        copy(view = view, viewRepeats = view is VaultView.Group && index.repeatsGroup(view.id))
+    }
 
     private var resolving: Job? = null
 
     /**
-     * Opens [id] in the sheet and resolves its fields on [compute] once per opening; reveal and
+     * Opens [id] in the sheet, and resolves its fields and reads its previous passwords on
+     * [compute] once per opening; reveal and
      * state rebuilds reuse the result.
      */
     fun openEntry(id: String) {
+        change { index -> withEntry(id, index.repeatsEntry(id)) }
+        resolve(id)
+    }
+
+    private fun resolve(id: String) {
         val unlocked = sessions.current.value ?: return
-        change { withEntry(id) }
         resolving?.cancel()
         if (!unlocked.session.isOpen) return
         val details = unlocked.session.index.details(id) ?: return
         val refs = unlocked.session.refs
+        val document = unlocked.session.opened.document
         resolving = viewModelScope.launch {
-            val fields = withContext(compute) {
-                details.fields.associate { field ->
+            val resolved = withContext(compute) {
+                val fields = details.fields.associate { field ->
                     // The one-time code key is read as stored, as KeePass 2 reads it.
                     if (field.kind == FieldKind.OTP_KEY) return@associate field.name to ShownField(field.value, insertsPassword = false, keepsPlaceholders = false)
-                    val resolved = refs.resolve(field.value, details.customNames)
-                    field.name to ShownField(resolved.value, resolved.insertsPassword, resolved.keepsPlaceholders)
+                    val value = refs.resolve(field.value, details.customNames)
+                    field.name to ShownField(value.value, value.insertsPassword, value.keepsPlaceholders)
                 }
+                Resolved(fields, EntryHistory.previousPasswords(document, id))
             }
             if (sessions.current.value !== unlocked) return@launch
-            change { if (entryId == id && shown == null) copy(shown = id to fields) else this }
+            change { if (entryId == id && shown == null) copy(shown = resolved) else this }
         }
     }
 
@@ -295,14 +333,15 @@ class BrowseViewModel(
 
     /**
      * Opens the only result of the current search, read from the index at call time (the query
-     * as typed); does nothing with no query or with zero or more than one result.
+     * as typed) without the rows a staged delete hides; does nothing with no query or with zero or
+     * more than one result.
      */
     fun openSingleResult() {
         val unlocked = sessions.current.value ?: return
         if (!unlocked.session.isOpen) return
         val l = local.value.forSession(unlocked)
         if (l.query.isBlank()) return
-        val only = unlocked.session.index.rows(l.chip, l.query).singleOrNull() ?: return
+        val only = unlocked.session.index.rows(l.view, l.query).singleOrNull { it.id !in hidden() } ?: return
         openEntry(only.id)
     }
 
@@ -313,19 +352,20 @@ class BrowseViewModel(
         change { copy(focusRevision = focusRevision + 1) }
     }
 
-    // Match reasons depend only on the session, chip and query; other changes (reveal, open,
-    // close) reuse them instead of re-snippeting every result.
-    private var matchesKey: Triple<Unlocked, Chip, String>? = null
+    // Match reasons depend only on the session, view and query; other changes (reveal, open,
+    // close) reuse them instead of re-snippeting every result. They include rows a staged delete
+    // hides, which Undo brings back.
+    private var matchesKey: Triple<Unlocked, VaultView, String>? = null
     private var matchesValue: Map<String, SearchMatch> = emptyMap()
 
     /** True while search results built from the vault are cached; false after a lock. */
     internal val holdsSearchMatches: Boolean get() = matchesKey != null
 
-    private fun matchesFor(unlocked: Unlocked, chip: Chip, query: String, rows: List<EntryRow>): Map<String, SearchMatch> {
-        val key = Triple(unlocked, chip, query)
+    private fun matchesFor(unlocked: Unlocked, view: VaultView, query: String): Map<String, SearchMatch> {
+        val key = Triple(unlocked, view, query)
         if (key != matchesKey) {
             val index = unlocked.session.index
-            matchesValue = rows.mapNotNull { row -> index.matchFor(row.id, query)?.let { row.id to it } }.toMap()
+            matchesValue = index.rows(view, query).mapNotNull { row -> index.matchFor(row.id, query)?.let { row.id to it } }.toMap()
             matchesKey = key
         }
         return matchesValue
@@ -342,8 +382,26 @@ class BrowseViewModel(
     private fun shownField(field: EntryField): ShownField? {
         val unlocked = sessions.current.value ?: return null
         val l = local.value.forSession(unlocked)
-        val (id, fields) = l.shown ?: return null
-        return fields[field.name].takeIf { id == l.entryId }
+        return l.shown?.fields?.get(field.name)
+    }
+
+    /** Shows or hides the open entry's previous passwords; hiding masks each again. */
+    fun togglePrevious() = change { copy(previousOpen = !previousOpen, previousRevealed = emptySet()) }
+
+    /** Shows or masks the previous password at [index]. */
+    fun togglePreviousReveal(index: Int) = change {
+        copy(previousRevealed = if (index in previousRevealed) previousRevealed - index else previousRevealed + index)
+    }
+
+    /**
+     * Copies the open entry's previous password at [index] (marked sensitive, cleared later);
+     * returns false when nothing was copied.
+     */
+    fun copyPrevious(index: Int): Boolean {
+        val unlocked = sessions.current.value ?: return false
+        val l = local.value.forSession(unlocked)
+        val item = l.shown?.previous?.getOrNull(index) ?: return false
+        return copyToClipboard(item.password.reveal())
     }
 
     /**
@@ -393,7 +451,7 @@ class BrowseViewModel(
      */
     fun dismissWeakWarning() {
         val unlocked = sessions.current.value ?: return
-        change { copy(bannerDismissed = true) }
+        change { copy(dismissedKdf = unlocked.kdf) }
         if (unlocked.sessionOnly) return
         viewModelScope.launch { opener.dismissWeakWarning(unlocked.location, unlocked.kdf) }
     }
@@ -498,40 +556,68 @@ class BrowseViewModel(
         viewModelScope.launch { coordinator.closeBackup() }
     }
 
-    /** Returns the group a new entry goes into: the selected group chip's, else null (top). */
+    /**
+     * Returns the group a new entry goes into: the chosen group's, else null (top). With no entries
+     * the title doesn't show the chosen group, so it is the top then too.
+     */
     fun addTarget(): String? {
         val unlocked = sessions.current.value ?: return null
         val l = local.value.forSession(unlocked)
-        return (l.chip as? Chip.Group)?.id?.takeIf { l.query.isBlank() }
+        return (l.view as? VaultView.Group)?.id?.takeIf { l.query.isBlank() && !unlocked.session.index.isEmptyWithout(hidden()) }
     }
 
-    private fun change(block: Local.() -> Local) {
-        val unlocked = sessions.current.value ?: return
-        local.update { current -> current.forSession(unlocked).block() }
+    /** Returns the ids of the entries that staged deletes hide. */
+    private fun hidden(): Set<String> = saves?.pendingDeletes?.value?.hidden.orEmpty()
+
+    /** True when no entry is left outside the recycle bin once [hidden] are gone. */
+    private fun VaultIndex.isEmptyWithout(hidden: Set<String>): Boolean =
+        isEmpty || hidden.isNotEmpty() && rows(VaultView.All, "").all { it.id in hidden }
+
+    private fun change(block: Local.(VaultIndex) -> Local) {
+        val unlocked = sessions.current.value?.takeIf { it.session.isOpen } ?: return
+        local.update { current -> current.forSession(unlocked).block(unlocked.session.index) }
     }
 
-    private fun Local.forSession(unlocked: Unlocked) = if (owner === unlocked) this else Local(owner = unlocked)
+    /**
+     * Returns the state as it applies to [unlocked]: itself for its owner, a fresh one for another
+     * unlock ([Unlocked.token]). For the next session of the same unlock it keeps the query, and
+     * the chosen group and open entry when the new vault has them (by id, unless the id repeats a
+     * UUID in either vault). Resolved values, revealed fields and codes and a waiting confirm go.
+     */
+    private fun Local.forSession(unlocked: Unlocked): Local {
+        if (owner === unlocked) return this
+        if (owner?.token !== unlocked.token) return Local(owner = unlocked)
+        val index = unlocked.session.index
+        val id = entryId?.takeIf { !entryRepeats && !index.repeatsEntry(it) && index.details(it) != null }
+        val kept = when (view) {
+            is VaultView.Group -> index.group(view.id).takeIf { !viewRepeats && !index.repeatsGroup(view.id) } ?: VaultView.All
+            else -> view
+        }
+        return withEntry(id).copy(owner = unlocked, view = kept, viewRepeats = false, codeSetUp = codeSetUp?.takeIf { it == id })
+    }
 
     private fun build(unlocked: Unlocked?, stored: Local, saving: Boolean, pending: PendingDeletes): BrowseUiState? {
         if (unlocked == null || !unlocked.session.isOpen) return null
         val l = stored.forSession(unlocked)
         val index = unlocked.session.index
         val hidden = pending.hidden
-        val rows = index.rows(l.chip, l.query).filter { it.id !in hidden }
+        val now = clock.instant()
+        val rows = index.rows(l.view, l.query, now).filter { it.id !in hidden }
         val searching = l.query.isNotBlank()
         return BrowseUiState(
-            chips = index.chips,
-            selectedChip = l.chip,
+            menu = index.menu(now, hidden, l.view),
+            selectedView = l.view,
             query = l.query,
             searching = searching,
-            letterHeaders = !searching && l.chip == Chip.All,
-            groupInRows = searching || l.chip == Chip.All,
+            letterHeaders = !searching && l.view == VaultView.All,
+            groupInRows = searching || l.view is VaultView.All || l.view is VaultView.OneTimeCodes || l.view is VaultView.Expired,
             rows = rows,
-            matches = if (searching) matchesFor(unlocked, l.chip, l.query, rows) else emptyMap(),
-            vaultEmpty = index.isEmpty || hidden.isNotEmpty() && index.rows(Chip.All, "").all { it.id in hidden },
-            weakKdf = unlocked.kdf.takeIf { unlocked.showWeakWarning && !l.bannerDismissed },
+            matches = if (searching) matchesFor(unlocked, l.view, l.query) else emptyMap(),
+            vaultEmpty = index.isEmptyWithout(hidden),
+            weakKdf = unlocked.kdf.takeIf { unlocked.showWeakWarning && it != l.dismissedKdf },
             openEntry = l.entryId?.takeIf { it !in hidden }?.let(index::details),
-            shownFields = l.shown?.takeIf { it.first == l.entryId }?.second,
+            shownFields = l.shown?.fields,
+            previous = l.shown?.previous?.takeIf { it.isNotEmpty() }?.let { PreviousPasswordsState(it, l.previousOpen, l.previousRevealed) },
             copyConfirm = l.copyConfirm,
             codeSetUpBanner = l.codeSetUp != null && l.codeSetUp == l.entryId,
             revealed = l.revealed,
@@ -544,7 +630,7 @@ class BrowseViewModel(
             olderThan = unlocked.olderThan.takeIf { unlocked.backup == null },
             bytesAfterEnd = unlocked.bytesAfterEnd && !unlocked.bytesAfterEndDismissed && unlocked.session.saveability == Saveability.Saveable,
             pendingDeletes = pending.count,
-            now = clock.instant(),
+            now = now,
         )
     }
 }

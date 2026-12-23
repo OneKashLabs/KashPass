@@ -38,6 +38,24 @@ class QrCodeReaderTest {
     }
 
     @Test
+    fun `an image of one pixel per module decodes, for short and long links`() {
+        val links = listOf(
+            "otpauth://totp/a?secret=JBSWY3DPEHPK3PXP",
+            link,
+            "$link&algorithm=SHA256&digits=8&period=60",
+            "otpauth://totp/Long%20Site%20Name:someone.else@mail.site.test?secret=${"JBSWY3DPEHPK3PXP".repeat(4)}&issuer=Long%20Site%20Name",
+        )
+        val unread = links.filter { text ->
+            // Asked for no size, the writer uses one pixel per module.
+            val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0)
+            val bitmap = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
+            for (y in 0 until matrix.height) for (x in 0 until matrix.width) bitmap.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+            QrCodeReader.decodeBitmap(bitmap) != text
+        }
+        assertEquals(emptyList<String>(), unread)
+    }
+
+    @Test
     fun `an inverted code, light on dark, decodes`() {
         val (bytes, size, stride) = luma(link, invert = true)
         assertEquals(link, QrCodeReader.decodeLuma(bytes, size, size, stride))

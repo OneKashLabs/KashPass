@@ -22,7 +22,7 @@ import org.onekash.kashpass.vault.edit.EntryEdits
 import org.onekash.kashpass.vault.fixtures.Fixtures
 import org.onekash.kashpass.vault.fixtures.TestFiles
 import org.onekash.kashpass.vault.fixtures.VaultFile
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.index.VaultIndex
 import org.onekash.kashpass.vault.open.OpenResult
 import org.onekash.kashpass.vault.open.VaultOpener
@@ -180,7 +180,7 @@ class KeePass2GridSaveTest {
     // Adds an entry and changes the title of the first other entry, when there is one.
     private fun firstEdit(document: VaultDocument): VaultDocument {
         var edited = EntryEdits.add(document, null, EntryDraft(TITLE, "user", ProtectedText.of("pass"), "", "Line one\nünïcödé"), now).document
-        val row = VaultIndex.from(edited).rows(Chip.All, "").firstOrNull { it.title != TITLE } ?: return edited
+        val row = VaultIndex.from(edited).rows(VaultView.All, "").firstOrNull { it.title != TITLE } ?: return edited
         val draft = EntryEdits.draftOf(edited, row.id) ?: return edited
         val result = EntryEdits.edit(edited, row.id, EntryDraft(draft.title + " edited", draft.userName, draft.password, draft.url, draft.notes), now)
         if (result is EditResult.Changed) edited = result.document
@@ -189,7 +189,7 @@ class KeePass2GridSaveTest {
 
     // Renames the entry the first edit added; null when the document has none.
     private fun secondEdit(document: VaultDocument): VaultDocument? {
-        val row = VaultIndex.from(document).rows(Chip.All, "").firstOrNull { it.title == TITLE } ?: return null
+        val row = VaultIndex.from(document).rows(VaultView.All, "").firstOrNull { it.title == TITLE } ?: return null
         val draft = EntryEdits.draftOf(document, row.id) ?: return null
         val result = EntryEdits.edit(document, row.id, EntryDraft(TITLE_AGAIN, draft.userName, ProtectedText.of("pass again"), draft.url, draft.notes), now)
         return (result as? EditResult.Changed)?.document

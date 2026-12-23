@@ -34,7 +34,7 @@ import org.onekash.kashpass.vault.doc.UnlockOrigin
 import org.onekash.kashpass.vault.edit.EditResult
 import org.onekash.kashpass.vault.edit.EntryDraft
 import org.onekash.kashpass.vault.edit.EntryEdits
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.open.OpenResult
 import org.onekash.kashpass.vault.header.KdfSettings
 import org.onekash.kashpass.vault.open.VaultOpener
@@ -60,7 +60,7 @@ class SaveCoordinatorTest {
 
     private fun retitled(unlocked: Unlocked, title: String) = run {
         val doc = unlocked.session.opened.document
-        val id = unlocked.session.index.rows(Chip.All, "").first().id
+        val id = unlocked.session.index.rows(VaultView.All, "").first().id
         val d = EntryEdits.draftOf(doc, id)!!
         (EntryEdits.edit(doc, id, EntryDraft(title, d.userName, d.password, d.url, d.notes), Instant.now()) as EditResult.Changed).document
     }
@@ -78,7 +78,7 @@ class SaveCoordinatorTest {
         val unlocked = unlockWith(FakeVaultStorage(), TestVaults.bytes(aesRounds = 1_000UL))
         val saved = coordinator.save(retitled(unlocked, "Saved title")).await()
         assertTrue(saved is SaveResult.Saved)
-        assertTrue(sessions.current.value!!.session.index.rows(Chip.All, "").any { it.title == "Saved title" })
+        assertTrue(sessions.current.value!!.session.index.rows(VaultView.All, "").any { it.title == "Saved title" })
         assertNull(coordinator.lastProblem)
 
         saver.result = { vault, prepared -> SaveResult.VerifyFailed(vault.withBaseline(OpenedVault.Baseline.Unknown), prepared) }
@@ -113,7 +113,7 @@ class SaveCoordinatorTest {
         val queued = coordinator.save(retitled(unlocked, "Queued title"))
         assertTrue(coordinator.reload() is OpenResult.Unlocked)
         assertTrue(queued.await() is SaveResult.Saved)
-        assertTrue("the reload shows the saved title", sessions.current.value!!.session.index.rows(Chip.All, "").any { it.title == "Queued title" })
+        assertTrue("the reload shows the saved title", sessions.current.value!!.session.index.rows(VaultView.All, "").any { it.title == "Queued title" })
         assertNull(coordinator.lastProblem)
     }
 
@@ -215,7 +215,7 @@ class SaveCoordinatorTest {
     @Test
     fun `a lock before the opener reads the session gives Locked to an edit, not an exception`() = runBlocking<Unit> {
         val coordinator = realOpenerCoordinator()
-        val id = sessions.current.value!!.session.index.rows(Chip.All, "").first().id
+        val id = sessions.current.value!!.session.index.rows(VaultView.All, "").first().id
         assertEquals(EditCheck.Locked, coordinator.refreshForEdit(id))
         assertNull(sessions.current.value)
     }
@@ -272,7 +272,7 @@ class SaveCoordinatorTest {
                 RefreshResult.Unchanged
             }
         }
-        val id = sessions.current.value!!.session.index.rows(Chip.All, "").first().id
+        val id = sessions.current.value!!.session.index.rows(VaultView.All, "").first().id
         assertEquals(EditCheck.Locked, SaveCoordinator(sessions, FakeVaultSaver(), opener, scope).refreshForEdit(id))
     }
 
@@ -281,7 +281,7 @@ class SaveCoordinatorTest {
     // Each coordinator call into the opener, as its screen makes it.
     private val openerCalls: List<Pair<String, suspend (SaveCoordinator) -> Any?>> = listOf(
         "Reload" to { it.reload() },
-        "edit check" to { it.refreshForEdit(sessions.current.value!!.session.index.rows(Chip.All, "").first().id) },
+        "edit check" to { it.refreshForEdit(sessions.current.value!!.session.index.rows(VaultView.All, "").first().id) },
         "Open backup" to { it.openBackup(heldBackup) },
         "Close backup" to { it.closeBackup() },
     )
@@ -364,7 +364,7 @@ class SaveCoordinatorTest {
         assertEquals(UnlockOrigin.STORED_KEY_AND_KEY_FILE, swapped.opened.origin)
         assertTrue(passHash.contentEquals(swapped.unlockKey()!!))
         val reopened = opener.open(TestVaults.LOCATION, TestVaults.PASSWORD.toCharArray(), keyFile = TestVaults.KEY_FILE) as OpenResult.Unlocked
-        assertTrue("the password and key file open the save", reopened.session.index.rows(Chip.All, "").any { it.title == "Saved by key" })
+        assertTrue("the password and key file open the save", reopened.session.index.rows(VaultView.All, "").any { it.title == "Saved by key" })
     }
 
     @Test
@@ -411,7 +411,7 @@ class SaveCoordinatorTest {
         coordinator.acceptOlderFile()
         saver.release()
         assertTrue(save.await() is SaveResult.Saved)
-        assertTrue(sessions.current.value!!.session.index.rows(Chip.All, "").any { it.title == "Saved meanwhile" })
+        assertTrue(sessions.current.value!!.session.index.rows(VaultView.All, "").any { it.title == "Saved meanwhile" })
         assertNull(sessions.current.value!!.olderThan)
     }
 
@@ -428,7 +428,7 @@ class SaveCoordinatorTest {
                 org.onekash.kashpass.vault.open.OpenResult.Unlocked(older.session, older.kdf, false, olderThan = seen, fileNewest = fileNewest),
             )
         }
-        coordinator.refreshForEdit(unlocked.session.index.rows(Chip.All, "").first().id)
+        coordinator.refreshForEdit(unlocked.session.index.rows(VaultView.All, "").first().id)
         assertEquals(seen, sessions.current.value!!.olderThan)
         assertEquals(fileNewest, sessions.current.value!!.fileNewest)
 
@@ -468,7 +468,7 @@ class SaveCoordinatorTest {
         assertFalse(coordinator.hasRunningJobs)
         val current = sessions.current.value!!
         assertEquals("the file can have changed", OpenedVault.Baseline.Unknown, current.session.opened.baseline)
-        assertTrue("the session keeps the document from before the edit", current.session.index.rows(Chip.All, "").none { it.title == "Edited" })
+        assertTrue("the session keeps the document from before the edit", current.session.index.rows(VaultView.All, "").none { it.title == "Edited" })
     }
 
     @Test
@@ -486,7 +486,7 @@ class SaveCoordinatorTest {
     fun `staged deletes whose save throws are reported as not saved and shown again`() = runBlocking<Unit> {
         val coordinator = SaveCoordinator(sessions, throwingSaver(), FakeVaultOpener(), scope)
         val unlocked = unlockWith(FakeVaultStorage(), TestVaults.browserVault(aesRounds = 1_000UL))
-        val id = unlocked.session.index.rows(Chip.All, "").first { it.title == "Router" }.id
+        val id = unlocked.session.index.rows(VaultView.All, "").first { it.title == "Router" }.id
         assertTrue(coordinator.stageDelete(id, kotlin.time.Duration.parse("1h")))
         assertTrue(coordinator.commitStaged()!!.await() is SaveResult.UnexpectedError)
         assertTrue(coordinator.lastProblem is SaveResult.UnexpectedError)
@@ -598,7 +598,7 @@ class SaveCoordinatorFailureTest {
         Unlocked(TestVaults.LOCATION, opened.session, opened.kdf, false).also(sessions::set)
     }
 
-    private fun titles() = sessions.current.value!!.session.index.rows(Chip.All, "").map { it.title }
+    private fun titles() = sessions.current.value!!.session.index.rows(VaultView.All, "").map { it.title }
 
     private fun added(unlocked: Unlocked, title: String) =
         EntryEdits.add(unlocked.session.opened.document, null, EntryDraft(title, "", org.onekash.kashpass.vault.doc.ProtectedText.of("p"), "", ""), Instant.now()).document
@@ -707,7 +707,7 @@ class SaveOrderTest {
             kotlinx.coroutines.withTimeout(30_000) { coordinator.results.take(n).map { it.result }.toList() }
         }
 
-        fun titles() = sessions.current.value!!.session.index.rows(Chip.All, "").map { it.title }
+        fun titles() = sessions.current.value!!.session.index.rows(VaultView.All, "").map { it.title }
 
         /**
          * Returns [unlocked]'s document with an entry [title] added. Call it, and start every save
@@ -723,7 +723,7 @@ class SaveOrderTest {
     private fun safeSaver(scope: CoroutineScope, storage: FakeVaultStorage): VaultSaving =
         SafeSaver.create(storage, FakeBackupStore(), FakeSaveMarkerStore(), FakeVaultStateStore(), Dispatchers.IO, scope)
 
-    private fun SaveResult.has(title: String) = VaultSession.from(opened).index.rows(Chip.All, "").any { it.title == title }
+    private fun SaveResult.has(title: String) = VaultSession.from(opened).index.rows(VaultView.All, "").any { it.title == title }
 
     @Test
     fun `of two overlapping saves the first is saved and shown and the second is a conflict, every time`() = runBlocking<Unit> {
@@ -752,7 +752,7 @@ class SaveOrderTest {
                 assertTrue("round $round: second got $b", b is SaveResult.Conflict)
                 assertTrue("round $round: titles ${rig.titles()}", "First" in rig.titles() && "Second" !in rig.titles())
                 assertTrue("round $round: the file holds the first save", rig.storage.bytes(TestVaults.LOCATION)!!.let { bytes ->
-                    (runBlocking { TestVaults.unlock(bytes) }).session.index.rows(Chip.All, "").any { it.title == "First" }
+                    (runBlocking { TestVaults.unlock(bytes) }).session.index.rows(VaultView.All, "").any { it.title == "First" }
                 })
                 assertEquals("round $round: results in start order", listOf(true, false), events.await().map { it is SaveResult.Saved })
             } finally {
@@ -793,7 +793,7 @@ class SaveOrderTest {
             }
         }, TestVaults.browserVault(aesRounds = 1_000UL), compute)
         try {
-            val router = rig.unlocked.session.index.rows(Chip.All, "").first { it.title == "Router" }.id
+            val router = rig.unlocked.session.index.rows(VaultView.All, "").first { it.title == "Router" }.id
             assertTrue(rig.coordinator.stageDelete(router, kotlin.time.Duration.parse("1h")))
             val firstDoc = rig.added("First")
             val secondDoc = rig.added("Second")
@@ -855,7 +855,7 @@ class SaveOrderTest {
         val rig = Rig({ _, _ ->
             object : VaultSaving by fake {
                 override suspend fun save(location: String, vault: OpenedVault): SaveResult {
-                    if (VaultSession.from(vault).index.rows(Chip.All, "").any { it.title == "C" }) cAtSaver.complete(aJob.await().isCompleted)
+                    if (VaultSession.from(vault).index.rows(VaultView.All, "").any { it.title == "C" }) cAtSaver.complete(aJob.await().isCompleted)
                     return fake.save(location, vault)
                 }
             }
@@ -873,7 +873,7 @@ class SaveOrderTest {
             a.await()
             c.await()
             assertEquals("A's job, swap included, ended before C called the saver", true, cAtSaver.await())
-            assertEquals("A then C reach the saver", listOf("A", "C"), fake.saved.map { v -> listOf("A", "B", "C").first { VaultSession.from(v).index.rows(Chip.All, "").any { r -> r.title == it } } })
+            assertEquals("A then C reach the saver", listOf("A", "C"), fake.saved.map { v -> listOf("A", "B", "C").first { VaultSession.from(v).index.rows(VaultView.All, "").any { r -> r.title == it } } })
             assertEquals(listOf("A", "C"), events.await().map { r -> listOf("A", "C").first { r.has(it) } })
         } finally {
             rig.close()
@@ -885,7 +885,7 @@ class SaveOrderTest {
         val fake = FakeVaultSaver()
         val rig = Rig({ _, _ -> fake }, TestVaults.bytes(aesRounds = 1_000UL))
         try {
-            fake.result = { vault, prepared -> if (VaultSession.from(vault).index.rows(Chip.All, "").any { it.title == "Throws" }) throw IllegalStateException("saver") else SaveResult.Saved(vault) }
+            fake.result = { vault, prepared -> if (VaultSession.from(vault).index.rows(VaultView.All, "").any { it.title == "Throws" }) throw IllegalStateException("saver") else SaveResult.Saved(vault) }
             // Documents are built before any save: a swap releases the session they come from.
             val throws = rig.added("Throws")
             val nextDoc = rig.added("Next")
@@ -926,7 +926,7 @@ class SaveOrderTest {
             fake.hold()
             val a = rig.coordinator.save(rig.added("A"), rig.unlocked)
             val b = rig.coordinator.save(rig.added("B"), rig.unlocked)
-            val router = rig.unlocked.session.index.rows(Chip.All, "").first { it.title == "Router" }.id
+            val router = rig.unlocked.session.index.rows(VaultView.All, "").first { it.title == "Router" }.id
             assertTrue(rig.coordinator.stageDelete(router, kotlin.time.Duration.parse("1h")))
             val commit = rig.coordinator.commitStaged()!!
             assertFalse("the commit waits for the running saves", commit.isCompleted)

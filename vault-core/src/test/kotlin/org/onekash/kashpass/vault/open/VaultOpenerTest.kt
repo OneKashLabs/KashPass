@@ -47,7 +47,7 @@ import org.onekash.kashpass.vault.header.DamageReason
 import org.onekash.kashpass.vault.header.KdbxHeaderParserTest.Companion.fixture
 import org.onekash.kashpass.vault.header.KdfSettings
 import org.onekash.kashpass.vault.header.UnsupportedReason
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.policy.KdfRejection
 import org.onekash.kashpass.vault.policy.KdfSetting
 import org.onekash.kashpass.vault.storage.StorageFailure
@@ -139,7 +139,7 @@ class VaultOpenerTest {
     )
     fun `every KeePass 2 fixture unlocks with its password`(name: String) {
         val unlocked = assertIs<OpenResult.Unlocked>(open(name))
-        assertTrue(unlocked.session.index.rows(Chip.All, "").isNotEmpty())
+        assertTrue(unlocked.session.index.rows(VaultView.All, "").isNotEmpty())
     }
 
     @Test
@@ -147,7 +147,7 @@ class VaultOpenerTest {
         storage.put(LOC, fixture("keepass2-password-keyfile-v2.kdbx"))
         val unlocked = assertIs<OpenResult.Unlocked>(opener.open(LOC, pw(), keyFile = fixture("keepass2-keyfile-v2.keyx")))
         assertEquals(UnlockOrigin.PASSWORD_AND_KEY_FILE, unlocked.session.opened.origin)
-        assertTrue("Example Mail" in unlocked.session.index.rows(Chip.All, "").map { it.title })
+        assertTrue("Example Mail" in unlocked.session.index.rows(VaultView.All, "").map { it.title })
         assertEquals(OpenResult.WrongPassword, opener.open(LOC, pw()))
         assertEquals(OpenResult.WrongPassword, opener.open(LOC, pw(), keyFile = fixture("keepass2-keyfile-v1.key")))
     }
@@ -533,13 +533,13 @@ class VaultOpenerTest {
         val unlocked = assertIs<OpenResult.Unlocked>(open("keepass2-kdbx41-tags.kdbx"))
         val session = unlocked.session
         val rebuilt = VaultSession.from(session.opened.withDocument(session.opened.document))
-        assertEquals(session.index.rows(Chip.All, ""), rebuilt.index.rows(Chip.All, ""))
+        assertEquals(session.index.rows(VaultView.All, ""), rebuilt.index.rows(VaultView.All, ""))
         assertEquals(session.opened.baseline, rebuilt.opened.baseline)
         session.release()
         assertThrows<IllegalStateException> { session.opened }
         assertEquals("VaultSession(open=false)", session.toString())
         // The rebuilt session shares the document and credentials, and is unaffected.
-        assertTrue(rebuilt.index.rows(Chip.All, "").isNotEmpty())
+        assertTrue(rebuilt.index.rows(VaultView.All, "").isNotEmpty())
         assertEquals(Saveability.Saveable, rebuilt.saveability)
     }
 

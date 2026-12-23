@@ -16,7 +16,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.testing.FakeVaultOpener
 import org.onekash.kashpass.vault.testing.FakeVaultSaver
 import org.onekash.kashpass.vault.testing.TestVaults
@@ -44,7 +44,7 @@ class WorkingSignalTest {
         sessions.set(Unlocked(TestVaults.LOCATION, opened.session, opened.kdf, false))
     }
 
-    private fun id(title: String) = sessions.current.value!!.session.index.rows(Chip.All, "").first { it.title == title }.id
+    private fun id(title: String) = sessions.current.value!!.session.index.rows(VaultView.All, "").first { it.title == title }.id
 
     @Test
     fun `the re-read before an edit is working, not busy`() = scope.runTest {

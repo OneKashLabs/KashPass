@@ -34,7 +34,9 @@ enum class VaultTarget {
  * is null unless the file is older, and is cleared in place when the user accepts the file, so
  * operations holding this object stay valid. [sessionName] is the name a [VaultTarget.SESSION_ONLY]
  * file shows, which the remembered vault's name doesn't describe. [bytesAfterEnd] is
- * [OpenResult.Unlocked.bytesAfterEnd] of the bytes the session holds.
+ * [OpenResult.Unlocked.bytesAfterEnd] of the bytes the session holds. [token] is the same object
+ * for every session of one unlock of the file: a save or reload keeps it, and a new unlock, opening
+ * a backup and leaving one get another. A screen keeps its place while the token stays the same.
  */
 class Unlocked(
     val location: String,
@@ -46,6 +48,7 @@ class Unlocked(
     val fileNewest: Instant? = null,
     val sessionName: String? = null,
     val bytesAfterEnd: Boolean = false,
+    val token: Any = Any(),
 ) {
     /**
      * Which file this unlock belongs to. A session opened with [FileAccess.SESSION_ONLY] is
@@ -87,7 +90,11 @@ class Unlocked(
         olderThan: Instant? = this.olderThan,
         fileNewest: Instant? = this.fileNewest,
         bytesAfterEnd: Boolean = this.bytesAfterEnd,
-    ) = Unlocked(location, session, kdf, showWeakWarning, backup, olderThan, fileNewest, sessionName, bytesAfterEnd)
+    ) = Unlocked(
+        location, session, kdf, showWeakWarning, backup, olderThan, fileNewest, sessionName, bytesAfterEnd,
+        // Opening a backup or leaving one shows another file, so it starts a new token.
+        token = if (backup == null && this.backup == null) token else Any(),
+    )
         .also {
             it.searchFocusGiven = searchFocusGiven
             it.bytesAfterEndDismissed = bytesAfterEndDismissed

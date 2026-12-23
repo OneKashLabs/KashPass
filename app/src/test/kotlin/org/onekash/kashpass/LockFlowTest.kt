@@ -8,6 +8,14 @@ import android.os.Bundle
 import android.os.Looper
 import android.os.Parcel
 import android.view.ViewGroup
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToNode
+import org.onekash.kashpass.ui.browse.LIST_TAG
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasSetTextAction
@@ -39,7 +47,7 @@ import org.onekash.kashpass.platform.ClipboardDeadlineStore
 import org.onekash.kashpass.platform.FakeDocumentsProvider
 import androidx.compose.ui.test.performScrollTo
 import org.onekash.kashpass.session.Unlocked
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.testing.TouchModeRule
 import org.onekash.kashpass.vault.open.VaultSession
 import org.onekash.kashpass.vault.testing.TestVaults
@@ -244,7 +252,7 @@ class LockFlowTest {
     @Test
     fun `a focus loss saves staged deletes at once`() {
         val session = unlock()
-        val id = session.index.rows(Chip.All, "").first { it.title == "Example Mail" }.id
+        val id = session.index.rows(VaultView.All, "").first { it.title == "Example Mail" }.id
         rule.runOnUiThread { assertTrue(graph.saves.stageDelete(id, 30.seconds)) }
         focus(false)
         assertEquals(emptyList<String>(), graph.saves.pendingDeletes.value.staged)
@@ -278,6 +286,141 @@ class LockFlowTest {
         rule.waitForIdle()
         assertNotNull(graph.sessions.current.value)
         rule.onNodeWithText("Example Mail").assertExists()
+    }
+
+    // More entries than fit, so the list scrolls: "Entry 01" to "Entry 60", all in General.
+    private fun unlockLong() {
+        val names = (1..60).map { "Entry %02d".format(it) }
+        val bytes = TestVaults.bytes(entries = names.map { TestVaults.TestEntry(it, "user") }, aesRounds = 1_000UL)
+        // The editor reads the file again before it opens.
+        org.robolectric.Robolectric.setupContentProvider(FakeDocumentsProvider::class.java, FakeDocumentsProvider.AUTHORITY)
+        FakeDocumentsProvider.file = java.io.File.createTempFile("long", ".kdbx").apply { writeBytes(bytes) }
+        FakeDocumentsProvider.size = bytes.size.toLong()
+        val result = runBlocking { TestVaults.unlock(bytes) }
+        val location = FakeDocumentsProvider.URI.toString()
+        rule.runOnUiThread { graph.sessions.set(Unlocked(location, result.session, result.kdf, false)) }
+        rule.waitForIdle()
+    }
+
+    private val list get() = rule.onNodeWithTag(LIST_TAG)
+    private val first get() = rule.onNodeWithText("Entry 01")
+    private val last get() = rule.onNodeWithText("Entry 60")
+
+    private fun scrollDown() {
+        list.performScrollToNode(hasText("Entry 60"))
+        last.assertIsDisplayed()
+        first.assertDoesNotExist()
+    }
+
+    private fun back() {
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+    }
+
+    private fun handlesBack(): Boolean = rule.runOnUiThread { rule.activity.onBackPressedDispatcher.hasEnabledCallbacks() }
+
+    private fun choose(view: String) {
+        rule.onNode(hasStateDescription("Collapsed")).performClick()
+        rule.onNode(hasText(view) and isSelectable()).performClick()
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun `Back clears the query, then returns to All entries, then is left to the system`() {
+        unlockLong()
+        assertFalse("nothing to clear", handlesBack())
+        choose("General")
+        field.performTextInput("Entry 6")
+        rule.onNodeWithText("Results").assertExists()
+        back()
+        rule.onNode(hasText("General") and hasStateDescription("Collapsed")).assertExists()
+        back()
+        rule.onNode(hasText("All entries") and hasStateDescription("Collapsed")).assertExists()
+        assertFalse(handlesBack())
+        assertNotNull(graph.sessions.current.value)
+    }
+
+    @Test
+    fun `Back in Settings opened over a search in a group closes Settings and keeps both`() {
+        unlockLong()
+        choose("General")
+        field.performTextInput("Entry 6")
+        rule.onNodeWithContentDescription("Settings").performClick()
+        rule.onNodeWithText("Lock vault").assertExists()
+        back()
+        rule.onNodeWithText("Lock vault").assertDoesNotExist()
+        rule.onNodeWithText("Results").assertExists()
+        rule.onNodeWithText("Entry 6").assertExists()
+        back()
+        rule.onNode(hasText("General") and hasStateDescription("Collapsed")).assertExists()
+    }
+
+    @Test
+    fun `a changed query or view shows the list from its top`() {
+        unlockLong()
+        scrollDown()
+        field.performTextInput("Entry")
+        first.assertIsDisplayed()
+        scrollDown()
+        back()
+        first.assertIsDisplayed()
+        scrollDown()
+        choose("General")
+        first.assertIsDisplayed()
+        field.performTextInput("Entry 60")
+        rule.onNodeWithContentDescription("Clear search").performClick()
+        first.assertIsDisplayed()
+        // A query without results leaves no list in between.
+        scrollDown()
+        field.performTextInput("zzz")
+        rule.onNodeWithContentDescription("Clear search").performClick()
+        first.assertIsDisplayed()
+    }
+
+    @Test
+    fun `the list stays where it was after the editor and after the activity is recreated`() {
+        unlockLong()
+        scrollDown()
+        rule.onNodeWithContentDescription("Add entry").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodes(hasTestTag(LIST_TAG)).fetchSemanticsNodes().isEmpty() }
+        back()
+        last.assertIsDisplayed()
+        rule.activityRule.scenario.recreate()
+        rule.waitForIdle()
+        last.assertIsDisplayed()
+    }
+
+    @Test
+    fun `the list stays where it was after a save`() {
+        unlockLong()
+        scrollDown()
+        val current = graph.sessions.current.value!!
+        val saved = runBlocking { TestVaults.unlock(FakeDocumentsProvider.file!!.readBytes()) }
+        rule.runOnUiThread { graph.sessions.replace(current, saved.session) }
+        rule.waitForIdle()
+        last.assertIsDisplayed()
+    }
+
+    @Test
+    fun `a new unlock starts at the top`() {
+        unlockLong()
+        scrollDown()
+        rule.runOnUiThread { graph.locker.lock() }
+        rule.waitForIdle()
+        unlockLong()
+        first.assertIsDisplayed()
+    }
+
+    @Test
+    fun `a lock with the menu open closes it`() {
+        unlockLong()
+        rule.onNode(hasStateDescription("Collapsed")).performClick()
+        rule.onAllNodes(isSelectable()).assertCountEquals(2)
+        rule.runOnUiThread { graph.locker.lock() }
+        rule.waitForIdle()
+        rule.onAllNodes(isSelectable()).assertCountEquals(0)
+        unlockLong()
+        rule.onNode(hasStateDescription("Collapsed")).assertExists()
     }
 
     @Test

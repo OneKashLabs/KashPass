@@ -17,7 +17,7 @@ import org.onekash.kashpass.vault.edit.EditFixtures.reopened
 import org.onekash.kashpass.vault.edit.EditFixtures.time
 import org.onekash.kashpass.vault.edit.EditFixtures.uuid
 import org.onekash.kashpass.vault.edit.EditFixtures.xml
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.xml.XmlElement
 
 class DeleteEntryTest {
@@ -63,8 +63,8 @@ class DeleteEntryTest {
         assertEquals("4", bin.child("Times")!!.child("UsageCount")!!.text())
         assertEquals(T0, time(groupNamed(deleted.document, "General"), "LastAccessTime"), "the old group is untouched")
         val index = EditFixtures.index(reopened(deleted.document))
-        assertEquals(listOf("Mail"), index.rows(Chip.All, "").map { it.title })
-        assertTrue(index.rows(Chip.RecycleBin, "").any { it.title == "Bank" })
+        assertEquals(listOf("Mail"), index.rows(VaultView.All, "").map { it.title })
+        assertTrue(index.rows(VaultView.RecycleBin, "").any { it.title == "Bank" })
     }
 
     @Test
@@ -102,7 +102,7 @@ class DeleteEntryTest {
             assertEquals(bin.child("UUID")!!.text(), back.xml.root.child("Meta")!!.child("RecycleBinUUID")!!.text())
             assertEquals(back.meta.recycleBinUuid, org.onekash.kashpass.vault.doc.Uuids.parse(bin.child("UUID")!!.text()))
             if (meta.contains("RecycleBinChanged")) assertEquals(EditFixtures.t(T0), back.xml.root.child("Meta")!!.child("RecycleBinChanged")!!.text())
-            assertEquals(listOf("Bank"), EditFixtures.index(back).rows(Chip.RecycleBin, "").map { it.title })
+            assertEquals(listOf("Bank"), EditFixtures.index(back).rows(VaultView.RecycleBin, "").map { it.title })
         }
     }
 
@@ -115,7 +115,7 @@ class DeleteEntryTest {
         val objects = back.xml.root.child("Root")!!.child("DeletedObjects")!!.children("DeletedObject")
         assertEquals(listOf(uuid(1)), objects.map { it.child("UUID")!!.text() })
         assertEquals(NOW, KdbxTime.parse(objects.single().child("DeletionTime")!!.text()))
-        assertTrue(EditFixtures.index(back).rows(Chip.All, "").none { it.title == "Bank" })
+        assertTrue(EditFixtures.index(back).rows(VaultView.All, "").none { it.title == "Bank" })
         assertTrue(!xml(back).contains("older"), "history goes with the entry")
     }
 

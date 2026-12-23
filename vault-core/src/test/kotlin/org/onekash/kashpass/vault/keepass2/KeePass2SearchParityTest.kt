@@ -10,7 +10,7 @@ import org.onekash.kashpass.vault.doc.open
 import org.onekash.kashpass.vault.fixtures.Fixtures
 import org.onekash.kashpass.vault.fixtures.TestFiles
 import org.onekash.kashpass.vault.fixtures.VaultFile
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.index.VaultIndex
 import org.onekash.kashpass.vault.testing.TestVaults
 
@@ -65,9 +65,9 @@ class KeePass2SearchParityTest {
         var compared = 0
         for (f in files) {
             val index = VaultIndex.from(VaultXmlCodec.open(f.bytes, TestFiles.credentials(f), ContainerRig.LIMITS))
-            val bin = index.rows(Chip.RecycleBin, "").map { hex(it.id) }.toSet()
+            val bin = index.rows(VaultView.RecycleBin, "").map { hex(it.id) }.toSet()
             for ((i, q) in queries.withIndex()) {
-                val ours = index.rows(Chip.All, q).map { hex(it.id) }.toSet()
+                val ours = index.rows(VaultView.All, q).map { hex(it.id) }.toSet()
                 val theirs = keepass.getValue(f.name)[i] - bin
                 compared++
                 if (ours == theirs) continue

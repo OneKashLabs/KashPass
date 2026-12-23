@@ -5,13 +5,8 @@ import java.time.Instant
 import kotlin.test.fail
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty
-import org.onekash.kashpass.vault.doc.ContainerRig
-import org.onekash.kashpass.vault.doc.VaultXmlCodec
-import org.onekash.kashpass.vault.doc.ProtectedText
-import org.onekash.kashpass.vault.doc.encodeBytes
 import org.onekash.kashpass.vault.doc.open
-import org.onekash.kashpass.vault.edit.EntryDraft
-import org.onekash.kashpass.vault.edit.EntryEdits
+import org.onekash.kashpass.vault.fixtures.Fixtures
 import org.onekash.kashpass.vault.fixtures.TestFiles
 import org.onekash.kashpass.vault.fixtures.VaultFile
 import org.onekash.kashpass.vault.header.UnsupportedReason
@@ -21,7 +16,8 @@ import org.onekash.kashpass.vault.open.OpenResult
  * Runs the KeePass 2 versions of the scripts' version table against KashPass and requires the
  * outcome written down for each version ([KeePassVersions]): every version older than the pin
  * opens what KashPass saves, or refuses it with the predicted exception, and KashPass opens what
- * every version writes, or refuses KDBX 3.1, and saves it back to that version. Writes
+ * every version writes, or refuses KDBX 3.1, and saves it back to that version. The saves cover
+ * tags, a new group and a moved entry ([KeePass2Files.organizedSave]). Writes
  * version-matrix.md and version-matrix-written.md to [KeePass2Files.reportDir], with "Run aborted"
  * when a run stops early. Runs with -Pkashpass.matrix only (-Pkashpass.matrix=<v>,<v> limits the
  * versions).
@@ -32,11 +28,12 @@ class KeePass2VersionMatrixTest {
     @Test
     fun `every older KeePass 2 version opens what KashPass saves, as its source predicts`() {
         val versions = selected().filter { it.name != KeePassVersions.PIN }
-        val saved = KeePass2Files.saveSources.map { KeePass2Files.kashPassSave(it) }
+        val saved = KeePass2Files.saveSources.map { KeePass2Files.kashPassSave(it) } +
+            Fixtures.kdbx4Opening.map { KeePass2Files.organizedSave(Fixtures.file(it), NOW) }
         val kinds = saved.associate { it.name to KeePassVersions.kindOf(it) }
         val key = KeePass2Run.newKey()
         val out = StringBuilder("# KeePass 2 version matrix: KashPass's saves\n\n")
-            .append("${saved.size} saves (every fixture that opens and every editable corpus case), each read by KeePass ")
+            .append("${saved.size} saves (every fixture that opens and every editable corpus case, and each such fixture with tags, a new group and a moved entry), each read by KeePass ")
             .append("${KeePassVersions.PIN} as the reference and by each version below.\n\n")
             .append("| Version | Opened | Refused as predicted | Findings | Time |\n|---|---|---|---|---|\n")
         val findings = mutableListOf<String>()
@@ -122,9 +119,7 @@ class KeePass2VersionMatrixTest {
                     val diff = KeePass2Report.diff(theirs.getValue(file.name), DocumentReport.of(file, key))
                     row[3] = if (diff.isEmpty()) "opens, same content" else "opens, other content"
                     if (diff.isNotEmpty()) findings += "${version.name} $configuration: KashPass reads other content:\n  " + diff.take(6).joinToString("\n  ")
-                    val document = VaultXmlCodec.open(file.bytes, TestFiles.credentials(file), ContainerRig.LIMITS)
-                    val edited = EntryEdits.add(document, null, EntryDraft("Added by KashPass", "", ProtectedText.of("p"), "", ""), Instant.parse("2026-11-01T12:00:00Z")).document
-                    saves += file.name to VaultFile("saved-${file.name}", VaultXmlCodec.encodeBytes(edited))
+                    saves += file.name to KeePass2Files.organizedSave(file, NOW, "saved-${file.name}")
                 }
                 // Round trip: the version that wrote each file opens KashPass's save of it.
                 val back = KeePass2Run.keepass2(saves.map { it.second }, key, version.name)
@@ -168,6 +163,7 @@ class KeePass2VersionMatrixTest {
     }
 
     companion object {
+        private val NOW: Instant = Instant.parse("2026-11-01T12:00:00Z")
         /** System property set by `-Pkashpass.matrix`: "true" for every version, or a list. */
         const val PROPERTY = "kashpass.matrix"
 

@@ -29,10 +29,11 @@ internal sealed interface CompanionOp {
 
     /**
      * Adds an entry with [uuid] to [group] (the top level when null) with these fields and an empty
-     * user name, so each side fills the vault's default user name by its own rule.
+     * user name, so each side fills the vault's default user name by its own rule. [tags] is the
+     * text of KeePass 2's tags box.
      */
-    data class Add(val group: String?, val uuid: String, val title: String, val password: String, val url: String, val notes: String) : CompanionOp {
-        override val line get() = listOf("add", group ?: "-", uuid, KeePass2Report.escape(title), KeePass2Report.escape(password), KeePass2Report.escape(url), KeePass2Report.escape(notes)).joinToString("\t")
+    data class Add(val group: String?, val uuid: String, val title: String, val password: String, val url: String, val notes: String, val tags: String = "") : CompanionOp {
+        override val line get() = (listOf("add", group ?: "-", uuid) + listOf(title, password, url, notes, tags).map(KeePass2Report::escape)).joinToString("\t")
     }
 
     /**
@@ -67,10 +68,28 @@ internal sealed interface CompanionOp {
         override val line get() = listOf("remove-otp", entry).joinToString("\t")
     }
 
+    /** Sets [entry]'s tags box to [tags] in the entry editor and saves. */
+    data class SetTags(val entry: String, val tags: String) : CompanionOp {
+        override val line get() = listOf("set-tags", entry, KeePass2Report.escape(tags)).joinToString("\t")
+    }
+
+    /** Adds a group with [uuid] named [name] below the top level. */
+    data class AddGroup(val uuid: String, val name: String) : CompanionOp {
+        override val line get() = listOf("add-group", uuid, KeePass2Report.escape(name)).joinToString("\t")
+    }
+
+    /** Moves [entry] to [group] (the top level when null), as a drag in KeePass 2's entry list. */
+    data class Move(val entry: String, val group: String?) : CompanionOp {
+        override val line get() = listOf("move", entry, group ?: "-").joinToString("\t")
+    }
+
     companion object {
         val STANDARD = listOf("Title", "UserName", "Password", "URL", "Notes")
 
         /** The UUID of every entry the parity tests add: the 16 bytes "COMPANION-ADD-01". */
         const val ADDED = "Q09NUEFOSU9OLUFERC0wMQ=="
+
+        /** The UUID of every group the parity tests add: the 16 bytes "COMPANION-GRP-01". */
+        const val ADDED_GROUP = "Q09NUEFOSU9OLUdSUC0wMQ=="
     }
 }

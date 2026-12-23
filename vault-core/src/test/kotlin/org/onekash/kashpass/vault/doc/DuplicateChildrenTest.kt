@@ -24,7 +24,7 @@ import org.onekash.kashpass.vault.edit.EntryEdits
 import org.onekash.kashpass.vault.edit.HistoryTrim
 import org.onekash.kashpass.vault.fixtures.TestFiles
 import org.onekash.kashpass.vault.fixtures.VaultFile
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.index.VaultIndex
 import org.onekash.kashpass.vault.keepass2.DocumentReport
 import org.onekash.kashpass.vault.keepass2.KeePass2Report
@@ -182,7 +182,7 @@ class DuplicateChildrenTest {
             assertEquals(Saveability.Saveable, opened.saveability, case.name)
             expected[file.name] = DocumentReport.of(file, key)
             var edited = opened
-            for (row in VaultIndex.from(opened).rows(Chip.All, "")) {
+            for (row in VaultIndex.from(opened).rows(VaultView.All, "")) {
                 val draft = EntryEdits.draftOf(edited, row.id)!!
                 val result = EntryEdits.edit(edited, row.id, EntryDraft(draft.title + " edited", draft.userName, draft.password, draft.url, draft.notes), NOW)
                 edited = assertIs<EditResult.Changed>(result, case.name).document

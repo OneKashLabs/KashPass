@@ -42,7 +42,9 @@ class KeePass2EditSequenceTest {
 
         class Saved(val file: VaultFile, val window: KeePassXml.Window)
         val kashPass = cases.associate { c ->
-            val now = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+            // Two seconds on, so a time KeePass 2 wrote into the input a moment ago does not
+            // read NOW.
+            val now = Instant.now().truncatedTo(ChronoUnit.SECONDS).plusSeconds(2)
             c.name to Saved(CompanionRig.run(c.input, c.ops, now, "kashpass-${c.name}.kdbx"), KeePassXml.Window.of(now, now))
         }
         val kashPassXml = KeePass2Run.keepass2XmlOpened(kashPass.values.map { it.file }, key)
@@ -68,18 +70,29 @@ class KeePass2EditSequenceTest {
     }
 
     // 1-8 actions on [document]: an add to a group outside the recycle bin, an edit of one standard
-    // field of an entry not yet deleted, or a delete; a deleted entry is not touched again.
+    // field or the tags of an entry not yet deleted, a new group, a move between groups outside the
+    // bin, or a delete; a deleted entry is not touched again.
     private fun ops(r: Random, document: VaultDocument): List<CompanionOp> {
         val alive = DocumentIds.entries(document).values.map { it.child("UUID")!!.text() }.toMutableList()
-        val groups = EntryEdits.groups(document).map { c -> DocumentIds.groups(document).getValue(c.id).child("UUID")!!.text() }
+        val groups = EntryEdits.groups(document).map { c -> DocumentIds.groups(document).getValue(c.id).child("UUID")!!.text() }.toMutableList()
+        val movable = DocumentIds.entries(document).values.filter { !EntryEdits.inRecycleBin(document, it.parent!!) }.map { it.child("UUID")!!.text() }.toMutableSet()
         return List(r.nextInt(1, 9)) {
             when {
                 alive.isEmpty() || r.nextInt(4) == 0 -> {
                     val uuid = Uuids.format(UUID(r.nextLong(), r.nextLong()))
                     alive += uuid
+                    movable += uuid
                     CompanionOp.Add(groups.random(r).takeIf { r.nextBoolean() }, uuid, text(r), text(r), text(r), text(r))
                 }
-                r.nextInt(3) == 0 -> CompanionOp.Delete(alive.removeAt(r.nextInt(alive.size)))
+                r.nextInt(4) == 0 -> CompanionOp.Delete(alive.removeAt(r.nextInt(alive.size)).also { movable -= it })
+                r.nextInt(6) == 0 -> {
+                    val uuid = Uuids.format(UUID(r.nextLong(), r.nextLong()))
+                    groups += uuid
+                    // Unique: KashPass uses a top-level group that has the name.
+                    CompanionOp.AddGroup(uuid, "New ${groups.size} " + text(r))
+                }
+                movable.isNotEmpty() && r.nextInt(3) == 0 -> CompanionOp.Move(movable.random(r), groups.random(r).takeIf { r.nextInt(4) > 0 })
+                r.nextInt(4) == 0 -> CompanionOp.SetTags(alive.random(r), List(r.nextInt(0, 4)) { listOf("a", "b", "c d", "é").random(r) }.joinToString(","))
                 else -> CompanionOp.Edit(alive.random(r), CompanionOp.STANDARD.random(r), text(r))
             }
         }

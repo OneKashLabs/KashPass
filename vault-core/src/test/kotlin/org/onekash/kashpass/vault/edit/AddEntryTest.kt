@@ -18,7 +18,7 @@ import org.onekash.kashpass.vault.edit.EditFixtures.reopened
 import org.onekash.kashpass.vault.edit.EditFixtures.time
 import org.onekash.kashpass.vault.edit.EditFixtures.uuid
 import org.onekash.kashpass.vault.edit.EditFixtures.xml
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.xml.XmlElement
 
 class AddEntryTest {
@@ -126,7 +126,7 @@ class AddEntryTest {
     @Test
     fun `groups lists every group but the recycle bin, top level first, with paths`() {
         assertEquals(
-            listOf(GroupChoice(id(1), "Root", true), GroupChoice(id(10), "Email", false), GroupChoice(id(11), "Work", false), GroupChoice(id(12), "Work / Email", false)),
+            listOf(GroupChoice(id(1), "Root", 0), GroupChoice(id(10), "Email", 1), GroupChoice(id(11), "Work", 1), GroupChoice(id(12), "Work / Email", 2)),
             EntryEdits.groups(vault),
         )
     }
@@ -134,7 +134,7 @@ class AddEntryTest {
     @Test
     fun `an empty title saves and is listed untitled`() {
         val result = added(d = draft(title = ""))
-        val row = EditFixtures.index(reopened(result.document)).rows(Chip.All, "").single { it.id == result.entryId }
+        val row = EditFixtures.index(reopened(result.document)).rows(VaultView.All, "").single { it.id == result.entryId }
         assertNull(row.title)
     }
 

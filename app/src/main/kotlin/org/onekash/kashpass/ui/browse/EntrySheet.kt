@@ -59,18 +59,19 @@ private const val MASK = "••••••••"
 /**
  * Shows the details sheet for one entry: title, group, an expiry line when it expired or expires
  * within a week, tags, one row per field with copy (and reveal for masked fields), attachment
- * names, then when it was created and edited. History is never shown. Each field shows its
- * [shown] value, with `{REF:}` references resolved; until [shown] is set the rows show labels
- * only and their buttons are off. A field holding a placeholder after resolution, which KashPass
+ * names, then when it was created and edited. Of its history, only the [previous] passwords
+ * show: a row after the password opens them ([PreviousPasswords]). Each field shows its [shown]
+ * value, with `{REF:}` references resolved; until [shown] is set the rows show labels only and
+ * their buttons are off. A field holding a placeholder after resolution, which KashPass
  * does not fill in, gets an inline note. [onCopy] receives the field and the snackbar messages
  * for success and failure, which name the field and never hold the value; while [confirming]
  * names a field, an inline confirm under it copies through [onConfirmCopy] or closes through
  * [onCancelCopy]. A plain URL that [WebLink] accepts gets an open button; [onOpenUrl] returns
  * false when no app opens it. Tapping a tag calls [onTag]. Times are worded relative to [now] in
- * [zone]. An entry with a one-time code gets a [OneTimeCodeRow] after the password, ticking on
- * [codeClock], with its codes hidden until [codeRevealed]; its eye calls [onToggleCodeReveal] and
- * its copy goes to [onCopyCode] with the current code and the snackbar messages. The one-time
- * code key line comes after the other fields.
+ * [zone]. An entry with a one-time code gets a [OneTimeCodeRow] after the password and the
+ * [previous] ones, ticking on [codeClock], with its codes hidden until
+ * [codeRevealed]; its eye calls [onToggleCodeReveal] and its copy goes to [onCopyCode] with the
+ * current code and the snackbar messages. The one-time code key line comes after the other fields.
  * An entry whose one-time code fields give no code gets a [NoCodeLine] under its fields. While
  * [codeSetUpBanner] is true, a banner above the code row asks for a code on the site;
  * [onDismissCodeSetUp] hides it.
@@ -102,6 +103,8 @@ fun EntrySheet(
     onDismissCodeSetUp: () -> Unit = {},
     codeRevealed: Boolean = false,
     onToggleCodeReveal: () -> Unit = {},
+    previous: PreviousPasswordsState? = null,
+    previousActions: PreviousPasswordActions = PreviousPasswordActions(),
 ) {
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -156,11 +159,13 @@ fun EntrySheet(
                 val reading = details.oneTimeCode
                 val codeCopied = stringResource(R.string.otp_copied)
                 val codeFailed = stringResource(R.string.otp_copy_failed)
-                // The code row follows the user name and password, before the other fields; at
-                // the end when the entry has no other field (details built without a key line).
-                val codeAt = details.fields.indexOfFirst { it.kind != FieldKind.USER_NAME && it.kind != FieldKind.PASSWORD }
+                // The previous passwords and the code row follow the user name and password, before
+                // the other fields; at the end when the entry has no other field (details built
+                // without a key line).
+                val afterPasswordAt = details.fields.indexOfFirst { it.kind != FieldKind.USER_NAME && it.kind != FieldKind.PASSWORD }
                     .let { if (it < 0) details.fields.size else it }
-                val codeRow: @Composable () -> Unit = {
+                val afterPassword: @Composable () -> Unit = {
+                    if (previous != null) PreviousPasswords(previous, zone, previousActions)
                     if (reading is OtpReading.Code) {
                         if (codeSetUpBanner) SetUpBanner(onDismissCodeSetUp)
                         OneTimeCodeRow(reading, codeClock, manualTime, codeRevealed, onToggleCodeReveal) { code ->
@@ -169,14 +174,14 @@ fun EntrySheet(
                     }
                 }
                 for ((i, field) in details.fields.withIndex()) {
-                    if (i == codeAt) codeRow()
+                    if (i == afterPasswordAt) afterPassword()
                     val label = field.label()
                     val copied = stringResource(R.string.entry_copied, label)
                     val failed = stringResource(R.string.entry_copy_failed, label)
                     val value = shown?.get(field.name)
                     FieldRow(
-                        field = field,
                         label = label,
+                        isProtected = field.isProtected,
                         value = value,
                         revealed = field.name in revealed,
                         onToggleReveal = { onToggleReveal(field.name) },
@@ -203,7 +208,7 @@ fun EntrySheet(
                         )
                     }
                 }
-                if (codeAt == details.fields.size) codeRow()
+                if (afterPasswordAt == details.fields.size) afterPassword()
                 if (reading is OtpReading.NoCode) NoCodeLine(reading.reason)
                 if (details.attachmentNames.isNotEmpty()) {
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -222,19 +227,24 @@ fun EntrySheet(
     }
 }
 
+/**
+ * Shows a value under its [label], with copy, and show or hide when it is masked. TalkBack names
+ * the buttons by [spoken].
+ */
 @Composable
-private fun FieldRow(
-    field: EntryField,
+internal fun FieldRow(
     label: String,
+    isProtected: Boolean,
     value: ShownField?,
     revealed: Boolean,
     onToggleReveal: () -> Unit,
     onCopy: () -> Unit,
     onOpen: (() -> Unit)? = null,
+    spoken: String = label,
 ) {
     // A field that inserts a password is masked like a protected one; until resolved, no value
     // shows.
-    val maskable = field.isProtected || value?.value is FieldValue.Protected
+    val maskable = isProtected || value?.value is FieldValue.Protected
     val masked = maskable && !revealed
     val hidden = stringResource(R.string.entry_hidden)
     Row(
@@ -257,17 +267,17 @@ private fun FieldRow(
             IconButton(onClick = onToggleReveal, enabled = value != null) {
                 Icon(
                     painterResource(if (revealed) R.drawable.ic_visibility_off else R.drawable.ic_visibility),
-                    stringResource(if (revealed) R.string.entry_hide else R.string.entry_show, label),
+                    stringResource(if (revealed) R.string.entry_hide else R.string.entry_show, spoken),
                 )
             }
         }
         onOpen?.let { open ->
             IconButton(onClick = open) {
-                Icon(painterResource(R.drawable.ic_open_in_new), stringResource(R.string.entry_open, label))
+                Icon(painterResource(R.drawable.ic_open_in_new), stringResource(R.string.entry_open, spoken))
             }
         }
         IconButton(onClick = onCopy, enabled = value != null) {
-            Icon(painterResource(R.drawable.ic_content_copy), stringResource(R.string.entry_copy, label))
+            Icon(painterResource(R.drawable.ic_content_copy), stringResource(R.string.entry_copy, spoken))
         }
     }
 }

@@ -41,7 +41,7 @@ class SearchMatchTest {
     private val routerIndex by lazy { index(group("Network", router)) }
 
     private fun matchOf(index: VaultIndex, query: String): SearchMatch? =
-        index.rows(Chip.All, query).singleOrNull()?.let { index.matchFor(it.id, query) }
+        index.rows(VaultView.All, query).singleOrNull()?.let { index.matchFor(it.id, query) }
 
     @ParameterizedTest(name = "{0} -> {1}")
     @CsvSource(
@@ -122,8 +122,8 @@ class SearchMatchTest {
         // A password stored in clear is a secret too: it is masked whatever the file says.
         val clear = entry("Title" to plain("other"), "Password" to plain("plain-pw"))
         val index = index(group("G", e, clear))
-        assertEquals(emptyList(), index.rows(Chip.All, query))
-        for (row in index.rows(Chip.All, "")) assertNull(index.matchFor(row.id, query))
+        assertEquals(emptyList(), index.rows(VaultView.All, query))
+        for (row in index.rows(VaultView.All, "")) assertNull(index.matchFor(row.id, query))
     }
 
     @ParameterizedTest(name = "{0}")
@@ -140,7 +140,7 @@ class SearchMatchTest {
 
     @Test
     fun `spaces around words are ignored like rows, and blank or missing matches give null`() {
-        val id = routerIndex.rows(Chip.All, "").single().id
+        val id = routerIndex.rows(VaultView.All, "").single().id
         assertEquals(MatchSource.USER_NAME, routerIndex.matchFor(id, "  admin ")?.source)
         assertNull(routerIndex.matchFor(id, "   "))
         assertNull(routerIndex.matchFor(id, "nothing-like-this"))
@@ -152,7 +152,7 @@ class SearchMatchTest {
         val old = entry("Title" to plain("Old router"))
         val bin = group("Recycle Bin", old)
         val index = index(bin = bin)
-        val id = index.rows(Chip.RecycleBin, "").single().id
+        val id = index.rows(VaultView.RecycleBin, "").single().id
         assertNull(index.matchFor(id, "router"))
     }
 
@@ -211,9 +211,9 @@ class SearchMatchTest {
         val tags = listOf("two words", "-urgent", "say \"hi there\"", "words")
         val entries = tags.mapIndexed { i, tag -> entry("Title" to plain("E$i"), tags = listOf(tag)) }
         val index = index(group("G", *entries.toTypedArray()))
-        assertEquals(listOf("E0"), index.rows(Chip.All, SearchText.tagQuery("two words")).map { it.title })
-        assertEquals(listOf("E1"), index.rows(Chip.All, SearchText.tagQuery("-urgent")).map { it.title })
-        assertEquals(listOf("E2"), index.rows(Chip.All, SearchText.tagQuery("say \"hi there\"")).map { it.title })
+        assertEquals(listOf("E0"), index.rows(VaultView.All, SearchText.tagQuery("two words")).map { it.title })
+        assertEquals(listOf("E1"), index.rows(VaultView.All, SearchText.tagQuery("-urgent")).map { it.title })
+        assertEquals(listOf("E2"), index.rows(VaultView.All, SearchText.tagQuery("say \"hi there\"")).map { it.title })
     }
 
     @Test
@@ -233,7 +233,7 @@ class SearchMatchTest {
         assertEquals("-", SearchText.tagQuery("---"))
         val entries = listOf("--", "x").mapIndexed { i, tag -> entry("Title" to plain("E$i"), tags = listOf(tag)) }
         val index = index(group("G", *entries.toTypedArray()))
-        assertEquals(listOf("E0"), index.rows(Chip.All, SearchText.tagQuery("--")).map { it.title })
+        assertEquals(listOf("E0"), index.rows(VaultView.All, SearchText.tagQuery("--")).map { it.title })
     }
 
     @Test
@@ -259,9 +259,9 @@ class SearchMatchTest {
     fun `reasons for every result of a 1,000-entry search stay within the search budget`() {
         val entries = (1..1000).map { entry("Title" to plain("Service $it"), "UserName" to plain("user$it"), "Notes" to plain("note text $it")) }
         val index = index(group("G", *entries.toTypedArray()))
-        repeat(20) { index.rows(Chip.All, "note text 9").forEach { row -> index.matchFor(row.id, "note text 9") } }
+        repeat(20) { index.rows(VaultView.All, "note text 9").forEach { row -> index.matchFor(row.id, "note text 9") } }
         val times = (1..9).map {
-            cpuNanos { index.rows(Chip.All, "note text 9").forEach { row -> index.matchFor(row.id, "note text 9") } }
+            cpuNanos { index.rows(VaultView.All, "note text 9").forEach { row -> index.matchFor(row.id, "note text 9") } }
         }.sorted()
         val medianMs = times[times.size / 2] / 1_000_000.0
         assertTrue(medianMs < 100.0, "median $medianMs ms")
@@ -273,7 +273,7 @@ class SearchMatchTest {
         val note = words.repeat(100_000 / words.length)
         val entries = (1..200).map { entry("Title" to plain("Entry $it"), "Notes" to plain(note)) }
         val index = index(group("G", *entries.toTypedArray()))
-        fun run() = index.rows(Chip.All, "ipsum").forEach { row -> index.matchFor(row.id, "ipsum") }
+        fun run() = index.rows(VaultView.All, "ipsum").forEach { row -> index.matchFor(row.id, "ipsum") }
         repeat(5) { run() }
         val times = (1..7).map { cpuNanos { run() } }.sorted()
         val medianMs = times[times.size / 2] / 1_000_000.0

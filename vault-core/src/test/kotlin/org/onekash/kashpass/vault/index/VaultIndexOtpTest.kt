@@ -17,7 +17,7 @@ class VaultIndexOtpTest {
     private fun details(vararg strings: String): EntryDetails {
         val entry = EditFixtures.entry(1, "Site", strings.joinToString("") + EditFixtures.string("URL", "https://example.com"))
         val index = VaultIndex.from(EditFixtures.doc(EditFixtures.group(10, "G", entry)))
-        return index.details(index.rows(Chip.All, "").single().id)!!
+        return index.details(index.rows(VaultView.All, "").single().id)!!
     }
 
     private fun s(k: String, v: String, protected: Boolean = false) = EditFixtures.string(k, v.replace("&", "&amp;"), protected)
@@ -47,7 +47,7 @@ class VaultIndexOtpTest {
     fun `a row knows whether its entry has a code`() {
         fun row(vararg strings: String): EntryRow {
             val entry = EditFixtures.entry(1, "Site", strings.joinToString(""))
-            return VaultIndex.from(EditFixtures.doc(EditFixtures.group(10, "G", entry))).rows(Chip.All, "").single()
+            return VaultIndex.from(EditFixtures.doc(EditFixtures.group(10, "G", entry))).rows(VaultView.All, "").single()
         }
         assertTrue(row(s("TimeOtp-Secret-Base32", key)).hasCode)
         assertFalse(row(s("TimeOtp-Secret-Base32", "JBSW Y3DP")).hasCode)
@@ -103,14 +103,14 @@ class VaultIndexOtpTest {
     fun `folded fields stay searchable by name`() {
         val entry = EditFixtures.entry(1, "Site", s("TimeOtp-Secret-Base32", key, protected = true))
         val index = VaultIndex.from(EditFixtures.doc(EditFixtures.group(10, "G", entry)))
-        assertEquals(1, index.rows(Chip.All, "TimeOtp").size)
-        assertEquals(0, index.rows(Chip.All, key).size)
+        assertEquals(1, index.rows(VaultView.All, "TimeOtp").size)
+        assertEquals(0, index.rows(VaultView.All, key).size)
     }
 
     @Test
     fun `the one-time code fixture reads as each case says`() {
         val index = VaultIndex.from(documentOf(org.onekash.kashpass.vault.header.KdbxHeaderParserTest.fixture(org.onekash.kashpass.vault.fixtures.Fixtures.TOTP)))
-        val byTitle = index.rows(Chip.All, "").associate { it.title!! to index.details(it.id)!!.oneTimeCode }
+        val byTitle = index.rows(VaultView.All, "").associate { it.title!! to index.details(it.id)!!.oneTimeCode }
         val noCode = mapOf(
             "Base32 one character" to NoCodeReason.INVALID_KEY,
             "Base32 with a space" to NoCodeReason.INVALID_KEY,

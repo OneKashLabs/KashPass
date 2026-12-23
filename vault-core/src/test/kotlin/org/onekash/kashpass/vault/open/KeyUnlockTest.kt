@@ -27,7 +27,7 @@ import org.onekash.kashpass.vault.edit.EditResult
 import org.onekash.kashpass.vault.edit.EntryDraft
 import org.onekash.kashpass.vault.edit.EntryEdits
 import org.onekash.kashpass.vault.header.KdfSettings
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.index.VaultIndex
 import org.onekash.kashpass.vault.save.SafeSaver
 import org.onekash.kashpass.vault.save.SaveResult
@@ -58,7 +58,7 @@ class KeyUnlockTest {
         val original = rig.unlock().session.unlockKey()!!
         val session = assertIs<OpenResult.Unlocked>(rig.opener.openWithKey(rig.loc, original.copyOf())).session
         val document = session.opened.document
-        val id = VaultIndex.from(document).rows(Chip.All, "").first().id
+        val id = VaultIndex.from(document).rows(VaultView.All, "").first().id
         val d = EntryEdits.draftOf(document, id)!!
         val edited = assertIs<EditResult.Changed>(EntryEdits.edit(document, id, EntryDraft("Saved by key", d.userName, d.password, d.url, d.notes), Instant.now())).document
         val saver = SafeSaver.create(rig.storage, FakeBackupStore(), FakeSaveMarkerStore(), rig.state, Dispatchers.IO, CoroutineScope(SupervisorJob() + Dispatchers.IO))
@@ -258,7 +258,7 @@ class KeyUnlockTest {
 
         val saver = SafeSaver.create(rig.storage, FakeBackupStore(), FakeSaveMarkerStore(), rig.state, Dispatchers.IO, CoroutineScope(SupervisorJob() + Dispatchers.IO))
         val document = session.opened.document
-        val id = VaultIndex.from(document).rows(Chip.All, "").first().id
+        val id = VaultIndex.from(document).rows(VaultView.All, "").first().id
         val d = EntryEdits.draftOf(document, id)!!
         val edited = assertIs<EditResult.Changed>(EntryEdits.edit(document, id, EntryDraft("Saved", d.userName, d.password, d.url, d.notes), Instant.now())).document
         val saved = VaultSession.from(assertIs<SaveResult.Saved>(saver.save(rig.loc, session.opened.withDocument(edited))).opened)

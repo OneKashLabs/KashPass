@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test
 import org.onekash.kashpass.vault.backup.BackupInfo
 import org.onekash.kashpass.vault.backup.BackupKind
 import org.onekash.kashpass.vault.doc.UnlockOrigin
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.storage.StorageFailure
 import org.onekash.kashpass.vault.testing.FakeVaultOpener
 import org.onekash.kashpass.vault.testing.FakeVaultStateStore
@@ -30,7 +30,7 @@ class TestFixturesContractTest {
         val opener = VaultOpener.create(storage, FakeVaultStateStore(), Dispatchers.Unconfined)
         assertIs<OpenResult.Ready>(opener.check("v"))
         val unlocked = assertIs<OpenResult.Unlocked>(opener.open("v", TestVaults.PASSWORD.toCharArray()))
-        assertEquals(listOf("Example Bank", "Example Mail"), unlocked.session.index.rows(Chip.All, "").map { it.title })
+        assertEquals(listOf("Example Bank", "Example Mail"), unlocked.session.index.rows(VaultView.All, "").map { it.title })
     }
 
     @Test

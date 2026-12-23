@@ -47,7 +47,7 @@ import org.onekash.kashpass.vault.edit.EditResult
 import org.onekash.kashpass.vault.edit.EntryDelete
 import org.onekash.kashpass.vault.edit.EntryDraft
 import org.onekash.kashpass.vault.edit.EntryEdits
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.index.VaultIndex
 import org.onekash.kashpass.vault.policy.KdfRejection
 import org.onekash.kashpass.vault.policy.KdfSetting
@@ -125,13 +125,13 @@ class SafeSaverTest {
 
     /** The vault with the first entry's title changed, as an edit hands it to the saver. */
     private fun edited(vault: OpenedVault = opened(), title: String = "Edited"): OpenedVault {
-        val row = VaultIndex.from(vault.document).rows(Chip.All, "").first()
+        val row = VaultIndex.from(vault.document).rows(VaultView.All, "").first()
         val draft = EntryEdits.draftOf(vault.document, row.id)!!
         val result = EntryEdits.edit(vault.document, row.id, EntryDraft(title, draft.userName, draft.password, draft.url, draft.notes), now)
         return vault.withDocument(assertIs<EditResult.Changed>(result).document)
     }
 
-    private fun titles(bytes: ByteArray) = VaultIndex.from(VaultXmlCodec.open(bytes, credentials, limits)).rows(Chip.All, "").map { it.title }
+    private fun titles(bytes: ByteArray) = VaultIndex.from(VaultXmlCodec.open(bytes, credentials, limits)).rows(VaultView.All, "").map { it.title }
 
     @Test
     fun `the re-read and the read-back use the heap-derived read limit`() = runBlocking<Unit> {
@@ -183,7 +183,7 @@ class SafeSaverTest {
     fun `a save edited past the XML save cap stops before the backup, the marker and the write`() = runBlocking<Unit> {
         val vault = edited()
         val big = vault.document.let { d ->
-            val row = VaultIndex.from(d).rows(Chip.All, "").first()
+            val row = VaultIndex.from(d).rows(VaultView.All, "").first()
             val draft = EntryEdits.draftOf(d, row.id)!!
             val changed = EntryEdits.edit(d, row.id, EntryDraft(draft.title, draft.userName, draft.password, draft.url, "n".repeat(200_000)), now)
             vault.withDocument(assertIs<EditResult.Changed>(changed).document)
@@ -614,7 +614,7 @@ class SafeSaverTest {
         val withBin = TestVaults.browserVault(aesRounds = 1_000UL)
         storage.put(loc, withBin)
         val vault = opened(withBin)
-        val row = VaultIndex.from(vault.document).rows(Chip.All, "").first()
+        val row = VaultIndex.from(vault.document).rows(VaultView.All, "").first()
         val deleted = EntryDelete.delete(vault.document, row.id, now)!!
         assertIs<SaveResult.Saved>(saver().save(loc, vault.withDocument(deleted.document)))
         assertFalse(row.title in titles(storage.bytes(loc)!!))

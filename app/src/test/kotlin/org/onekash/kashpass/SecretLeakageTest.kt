@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
@@ -22,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.onekash.kashpass.platform.SensitiveClipboard
+import org.onekash.kashpass.ui.edit.SAVE_TAG
 import org.onekash.kashpass.ui.lock.LockViewModel
 import org.onekash.kashpass.vault.testing.TestVaults
 import org.robolectric.RobolectricTestRunner
@@ -71,6 +73,13 @@ class SecretLeakageTest {
         rule.onNodeWithContentDescription("Show Password").performClick()
         rule.onNodeWithContentDescription("Show One-time code key").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Copy Password").performClick()
+        rule.onNodeWithText("Previous passwords (1)").performScrollTo().performClick()
+        rule.onNode(hasContentDescription("Show previous password", substring = true)).performScrollTo().performClick()
+        rule.onNode(hasContentDescription("Copy previous password", substring = true)).performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("old-mail-pass").assertExists()
+        rule.onNodeWithText("Previous password copied. Clears in 30 s.").assertExists()
+        assertEquals("old-mail-pass", rule.activity.getSystemService(android.content.ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString())
         rule.onNodeWithContentDescription("Copy Account ID").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Copy Notes").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Copy one-time code").performScrollTo().performClick()
@@ -92,9 +101,9 @@ class SecretLeakageTest {
         val generated = copied()
         assertTrue("the clip is marked sensitive", clipboard.primaryClipDescription!!.extras.getBoolean(SensitiveClipboard.SENSITIVE_KEY))
         assertTrue("a generated password was copied", generated.matches(Regex("[A-Za-z0-9]{20}")))
-        rule.onNodeWithText("Save").performClick()
+        rule.onNodeWithTag(SAVE_TAG).performClick()
         rule.waitUntilAtLeastOneExists(hasText("can't be reached", substring = true), TIMEOUT)
-        rule.onNodeWithContentDescription("Close without saving").performClick()
+        rule.onNodeWithText("Cancel").performClick()
         rule.onNodeWithText("Discard?").performClick()
         rule.waitUntilAtLeastOneExists(hasContentDescription("Settings"), TIMEOUT)
         rule.onNodeWithContentDescription("Settings").performClick()
@@ -220,6 +229,7 @@ class SecretLeakageTest {
             WRONG_PASSWORD,
             EDITED_TITLE,
             "mail-pass",
+            "old-mail-pass",
             "JBSWY3DPEHPK3PXP",
             "A-1234",
             "Account ID",

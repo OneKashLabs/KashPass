@@ -26,9 +26,9 @@ import org.onekash.kashpass.vault.testing.KotlinSourceText
  * through its uses. The container package has its own forbidden tokens ([containerForbidden]).
  *
  * A forbidden token is allowed on a line only when the line before it says `// allowed: <reason>`.
- * Every bottom sheet is its own window, so each `ModalBottomSheet(` call sets
- * `SecureFlagPolicy.SecureOn`. Only `OpenLink.kt` sends `ACTION_VIEW`, so every link goes
- * through its http and https check.
+ * A bottom sheet or menu is its own window, so each `ModalBottomSheet(` and `DropdownMenuPopup(`
+ * call sets `SecureFlagPolicy.SecureOn`. Only `OpenLink.kt` sends `ACTION_VIEW`, so every link
+ * goes through its http and https check.
  */
 class ArchitectureRulesTest {
 
@@ -308,11 +308,11 @@ class ArchitectureRulesTest {
         assertEquals(listOf("OpenLink.kt"), viewers)
     }
 
-    // Returns the 1-based lines of `ModalBottomSheet(` calls in [text], plain or qualified, whose
-    // arguments don't set SecureFlagPolicy.SecureOn. The arguments run to the parenthesis that
-    // closes the call; parentheses inside string literals don't count.
+    // Returns the 1-based lines of `ModalBottomSheet(` and `DropdownMenuPopup(` calls in [text],
+    // plain or qualified, whose arguments don't set SecureFlagPolicy.SecureOn. The arguments run to
+    // the parenthesis that closes the call; parentheses inside string literals don't count.
     private fun unsecuredSheets(text: String): List<Int> =
-        Regex("""(?<![\w])ModalBottomSheet\(""").findAll(text).mapNotNull { match ->
+        Regex("""(?<![\w])(ModalBottomSheet|DropdownMenuPopup)\(""").findAll(text).mapNotNull { match ->
             var depth = 0
             var quoted = false
             var end = match.range.last
@@ -339,6 +339,7 @@ class ArchitectureRulesTest {
         assertEquals(emptyList<Int>(), unsecuredSheets(secure))
         assertEquals(listOf(2), unsecuredSheets(plain))
         assertEquals(listOf(1), unsecuredSheets(qualified))
+        assertEquals(listOf(1), unsecuredSheets("DropdownMenuPopup(expanded = true, onDismissRequest = {}) { }"))
         assertEquals(listOf(1), unsecuredSheets(quotedParen))
     }
 

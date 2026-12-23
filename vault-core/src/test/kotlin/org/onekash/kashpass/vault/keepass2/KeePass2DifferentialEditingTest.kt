@@ -119,6 +119,9 @@ class KeePass2DifferentialEditingTest {
         val templatesDefaults = Known("KeePass 2 skips the default user name for a new entry in the templates group; KashPass fills it") { line ->
             "/Entry{NEW1}/String{UserName}/" in line
         }
+        val unchangedUse = Known("KeePass 2 counts a use of an entry saved with no change; KashPass changes nothing") { line ->
+            "/Entry{${main}}/Times/UsageCount: +1 | +2" in line
+        }
         fun add(group: String?) = CompanionOp.Add(group, CompanionOp.ADDED, "Added", "added-pass", "https://added.test", "Added\nnotes")
         return CompanionOp.STANDARD.map { field ->
             Case("edit $field at the item limit", base, listOf(CompanionOp.Edit(main, field, "Edited $field ü")), kashPassHistory = main to 10, precondition = historyAt(10))
@@ -146,6 +149,22 @@ class KeePass2DifferentialEditingTest {
             Case("delete with the bin dangling", gen("bin-dangling"), listOf(CompanionOp.Delete(ReplayInputs.OTHER))),
             Case("delete with the bin off", gen("bin-off"), listOf(CompanionOp.Delete(ReplayInputs.OTHER))),
             Case("delete inside the bin", base, listOf(CompanionOp.Delete(ReplayInputs.BINNED))),
+            Case("set tags", base, listOf(CompanionOp.SetTags(main, " work, bank;travel,work"))),
+            Case("set tags in a KDBX 4.1 file", gen("kdbx41"), listOf(CompanionOp.SetTags(main, "work"))),
+            Case("set, then clear tags", base, listOf(CompanionOp.SetTags(main, "work"), CompanionOp.SetTags(main, ""))),
+            Case("set the same tags again", base, listOf(CompanionOp.SetTags(main, "bank;work"), CompanionOp.SetTags(main, "work, bank")), known = unchangedUse),
+            Case("set tags that differ by case", base, listOf(CompanionOp.SetTags(main, "bank;Work;work"))),
+            Case("set no tags on an entry without tags", base, listOf(CompanionOp.SetTags(main, " , "))),
+            Case("add with tags", base, listOf(add(null).copy(tags = "work, bank"))),
+            Case("move to a group", base, listOf(CompanionOp.Move(main, ReplayInputs.FOLDER))),
+            Case("move to the top level", base, listOf(CompanionOp.Move(ReplayInputs.OTHER, null))),
+            Case("move to a nested group", base, listOf(CompanionOp.Move(main, ReplayInputs.TEMPLATES_SUB))),
+            Case("move to the same group", base, listOf(CompanionOp.Move(ReplayInputs.OTHER, ReplayInputs.FOLDER))),
+            Case("move twice in a KDBX 4.1 file", gen("kdbx41"), listOf(CompanionOp.Move(main, ReplayInputs.FOLDER), CompanionOp.Move(main, ReplayInputs.MAILBOX))),
+            Case("edit, tag and move in one save", gen("kdbx41"), listOf(CompanionOp.Edit(main, "Title", "moved"), CompanionOp.SetTags(main, "work"), CompanionOp.Move(main, ReplayInputs.FOLDER))),
+            Case("new group", base, listOf(CompanionOp.AddGroup(CompanionOp.ADDED_GROUP, "Travel & more ü"))),
+            Case("new group with an entry moved into it", gen("kdbx41"), listOf(CompanionOp.AddGroup(CompanionOp.ADDED_GROUP, "Travel"), CompanionOp.Move(main, CompanionOp.ADDED_GROUP))),
+            Case("new group with an entry added to it", base, listOf(CompanionOp.AddGroup(CompanionOp.ADDED_GROUP, "Travel"), add(CompanionOp.ADDED_GROUP))),
             Case("delete in a KDBX 4.1 file", gen("kdbx41"), listOf(CompanionOp.Delete(ReplayInputs.OTHER))),
         )
     }
@@ -161,6 +180,7 @@ class KeePass2DifferentialEditingTest {
             Case("${f.name} edit", f, listOf(CompanionOp.Edit(target, "Title", "Edited by both"))),
             Case("${f.name} add", f, listOf(CompanionOp.Add(null, CompanionOp.ADDED, "Added by both", "pass", "", ""))),
             Case("${f.name} delete", f, listOf(CompanionOp.Delete(target))),
+            Case("${f.name} tag, new group and move", f, listOf(CompanionOp.SetTags(target, "both, travel"), CompanionOp.AddGroup(CompanionOp.ADDED_GROUP, "Made by both"), CompanionOp.Move(target, CompanionOp.ADDED_GROUP))),
         ) + listOfNotNull(
             xml.entryByTitle(hash(KeePass2XmlExportDiffTest.THREE_BACKUPS))?.let { e ->
                 Case("${f.name} edit trims history by count", f, listOf(CompanionOp.Edit(e, "Password", "three-4")), kashPassHistory = e to 3)

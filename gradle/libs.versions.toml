@@ -13,10 +13,12 @@ activityCompose = "1.13.0"
 # viewfinder: camera-view brings camera-video and media3, whose manifest asks for network state.
 # ZXing core has no dependencies and no network code.
 camerax = "1.7.0"
-zxing = "3.5.3"
+zxing = "3.6.0"
 
 # Compose
 composeBom = "2026.09.00"
+# Above the BOM's 1.4.0, for the Expressive menu. It needs Compose 1.12.0 or later; the BOM has 1.12.1.
+material3 = "1.5.0"
 
 # Coroutines
 coroutines = "1.11.0"
@@ -50,7 +52,7 @@ zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" 
 
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 androidx-ui = { group = "androidx.compose.ui", name = "ui" }
-androidx-material3 = { group = "androidx.compose.material3", name = "material3" }
+androidx-material3 = { group = "androidx.compose.material3", name = "material3", version.ref = "material3" }
 androidx-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 androidx-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 

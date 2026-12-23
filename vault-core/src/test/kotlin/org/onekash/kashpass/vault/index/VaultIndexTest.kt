@@ -14,12 +14,14 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.assertNull
 import kotlin.test.assertNotNull
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.onekash.kashpass.vault.doc.VaultDocument
 import org.onekash.kashpass.vault.header.KdbxHeaderParserTest
 import org.onekash.kashpass.vault.testing.TestVaults
+import org.onekash.kashpass.vault.testing.views
 
 class VaultIndexTest {
 
@@ -33,25 +35,25 @@ class VaultIndexTest {
                 Triple("Example Mail", "alice@example.test", "Email"),
                 Triple("No password entry", "bob", null),
             ),
-            generated.rows(Chip.All, "").map { Triple(it.title, it.userName, it.groupName) },
+            generated.rows(VaultView.All, "").map { Triple(it.title, it.userName, it.groupName) },
         )
     }
 
     @Test
-    fun `chips are All, groups holding entries, no recycle bin when it is empty`() {
-        assertEquals(listOf(Chip.All, "Banking", "Email"), generated.chips.map { if (it is Chip.Group) it.label else it })
+    fun `the menu has All, One-time codes and groups holding entries, no recycle bin when it is empty`() {
+        assertEquals(listOf(VaultView.All, VaultView.OneTimeCodes, "Banking", "Email"), generated.views().map { if (it is VaultView.Group) it.label else it })
     }
 
     @Test
-    fun `desktop vault has only root entries, so All is the only chip`() {
+    fun `desktop vault has only root entries, so All is the only view`() {
         val desktop = VaultIndex.from(fixture("keepass2-desktop-new-database.kdbx"))
-        assertEquals(listOf<Chip>(Chip.All), desktop.chips)
-        assertEquals(listOf("Sample Entry", "Sample Entry #2"), desktop.rows(Chip.All, "").map { it.title })
+        assertEquals(listOf<VaultView>(VaultView.All), desktop.views())
+        assertEquals(listOf("Sample Entry", "Sample Entry #2"), desktop.rows(VaultView.All, "").map { it.title })
     }
 
     @Test
-    fun `a group chip shows only that group's entries`() {
-        val banking = generated.chips.filterIsInstance<Chip.Group>().single { it.label == "Banking" }
+    fun `a group view shows only that group's entries`() {
+        val banking = generated.views().filterIsInstance<VaultView.Group>().single { it.label == "Banking" }
         assertEquals(listOf("Example Bank"), generated.rows(banking, "").map { it.title })
     }
 
@@ -59,13 +61,13 @@ class VaultIndexTest {
     fun `a vault with only empty groups is empty`() {
         val index = VaultIndex.from(vault(Group("Root", groups = listOf(group("Empty")))))
         assertTrue(index.isEmpty)
-        assertEquals(emptyList(), index.rows(Chip.All, ""))
+        assertEquals(emptyList(), index.rows(VaultView.All, ""))
     }
 
     @Test
     fun `untitled entries have a null title and sort after titled ones`() {
         val index = VaultIndex.from(vault(root(entries = listOf(entry(""), entry("zeta"), entry("Alpha")))))
-        assertEquals(listOf("Alpha", "zeta", null), index.rows(Chip.All, "").map { it.title })
+        assertEquals(listOf("Alpha", "zeta", null), index.rows(VaultView.All, "").map { it.title })
     }
 
     @Test
@@ -82,7 +84,7 @@ class VaultIndexTest {
         )
         assertEquals(
             listOf("Clients / Work", "Root / Work"),
-            index.chips.filterIsInstance<Chip.Group>().map { it.label },
+            index.views().filterIsInstance<VaultView.Group>().map { it.label },
         )
     }
 
@@ -97,24 +99,24 @@ class VaultIndexTest {
         "custom field value, 3456-78, Example Bank",
     )
     fun `search matches every kind of non-secret text`(case: String, query: String, expected: String) {
-        assertEquals(listOf(expected), generated.rows(Chip.All, query).map { it.title }, case)
+        assertEquals(listOf(expected), generated.rows(VaultView.All, query).map { it.title }, case)
     }
 
     @Test
     fun `search matches tags`() {
         val tagged = VaultIndex.from(fixture("keepass2-kdbx41-tags.kdbx"))
-        assertEquals(listOf("Example Bank"), tagged.rows(Chip.All, "importan").map { it.title })
+        assertEquals(listOf("Example Bank"), tagged.rows(VaultView.All, "importan").map { it.title })
     }
 
     @ParameterizedTest(name = "{0}")
     @CsvSource("password, current-pass", "protected otp field, JBSWY3DP", "old password in history, first-password")
     fun `search never matches secrets`(case: String, query: String) {
-        assertEquals(emptyList(), generated.rows(Chip.All, query), case)
+        assertEquals(emptyList(), generated.rows(VaultView.All, query), case)
     }
 
     // A file can repeat entry and group ids; KashPass must not crash or mix them up.
     @Test
-    fun `repeated entry and group ids get distinct row ids, chips and details`() {
+    fun `repeated entry and group ids get distinct row ids, views and details`() {
         val sharedEntry = UUID.randomUUID()
         val sharedGroup = UUID.randomUUID()
         val first = entry("First").copy(uuid = sharedEntry)
@@ -123,15 +125,125 @@ class VaultIndexTest {
         val b = Group(name = "Beta", entries = listOf(second), uuid = sharedGroup)
         val index = VaultIndex.from(vault(root(groups = listOf(a, b))))
 
-        val rows = index.rows(Chip.All, "")
+        val rows = index.rows(VaultView.All, "")
         assertEquals(listOf("First", "Second"), rows.map { it.title })
         assertEquals(2, rows.map { it.id }.toSet().size)
         assertEquals(listOf("First", "Second"), rows.map { index.details(it.id)?.title })
 
-        val chips = index.chips.filterIsInstance<Chip.Group>()
-        assertEquals(listOf("Alpha", "Beta"), chips.map { it.label })
-        assertEquals(2, chips.map { it.id }.toSet().size)
-        assertEquals(listOf(listOf("First"), listOf("Second")), chips.map { chip -> index.rows(chip, "").map { it.title } })
+        val views = index.views().filterIsInstance<VaultView.Group>()
+        assertEquals(listOf("Alpha", "Beta"), views.map { it.label })
+        assertEquals(2, views.map { it.id }.toSet().size)
+        assertEquals(listOf(listOf("First"), listOf("Second")), views.map { view -> index.rows(view, "").map { it.title } })
+    }
+
+    private val noon = Instant.parse("2026-12-22T12:00:00Z")
+
+    private fun expiring(title: String, at: Instant, expires: Boolean = true) = entry(title).copy(times = Times.at(at).copy(expires = expires))
+
+    private fun coded(title: String, secret: String = "JBSWY3DPEHPK3PXP") =
+        entry(title).let { it.copy(fields = it.fields + ("TimeOtp-Secret-Base32" to Value.Protected(secret))) }
+
+    private fun List<MenuItem>.lines() = map { "${"  ".repeat(it.depth)}${it.groupName ?: it.view} ${if (it.view == null) "-" else it.count}" }
+
+    @Test
+    fun `the menu lists the views, the groups as a tree with siblings A to Z, then the recycle bin`() {
+        val binned = group("Binned", entries = listOf(entry("x")))
+        val bin = group("Recycle Bin", entries = listOf(coded("Old")), groups = listOf(binned))
+        val index = VaultIndex.from(
+            vault(
+                root(
+                    entries = listOf(expiring("Top", noon)),
+                    groups = listOf(
+                        group("work", entries = listOf(coded("a"), entry("b"))),
+                        group("Clients", groups = listOf(group("Zed", groups = listOf(group("Deep", entries = listOf(entry("c"))))), group("Acme", entries = listOf(entry("d"))))),
+                        group("Nothing", groups = listOf(group("Below"))),
+                        bin,
+                    ),
+                ),
+                recycleBin = bin.uuid,
+            ),
+        )
+        assertEquals(
+            listOf("All 5", "OneTimeCodes 1", "Expired 1", "Clients -", "  Acme 1", "  Zed -", "    Deep 1", "work 2", "RecycleBin 2"),
+            index.menu(noon).lines(),
+        )
+        for (item in index.menu(noon)) item.view?.let { assertEquals(item.count, index.rows(it, "", noon).size, "$it") }
+    }
+
+    @Test
+    fun `One-time codes lists entries that give a code, A to Z, outside the bin`() {
+        val bin = group("Recycle Bin", entries = listOf(coded("Old")))
+        val index = VaultIndex.from(vault(root(entries = listOf(coded("Zoo"), entry("Plain"), coded("Bad key", "1!")), groups = listOf(group("G", entries = listOf(coded("Ant"))), bin)), recycleBin = bin.uuid))
+        assertEquals(listOf("Ant", "Zoo"), index.rows(VaultView.OneTimeCodes, "", noon).map { it.title })
+        assertTrue(VaultView.OneTimeCodes in index.views())
+        val binOnly = VaultIndex.from(vault(root(entries = listOf(entry("Plain")), groups = listOf(bin)), recycleBin = bin.uuid))
+        assertFalse(VaultView.OneTimeCodes in binOnly.views())
+    }
+
+    @Test
+    fun `Expired lists entries whose expiry is at or before now, and is in the menu only then`() {
+        val index = VaultIndex.from(vault(root(entries = listOf(expiring("Due", noon), expiring("Off", noon, expires = false), entry("Never")))))
+        fun titles(at: Instant) = index.rows(VaultView.Expired, "", at).map { it.title }
+        fun listed(at: Instant) = index.menu(at).any { it.view == VaultView.Expired }
+        assertEquals(emptyList(), titles(noon.minusSeconds(1)))
+        assertFalse(listed(noon.minusSeconds(1)))
+        for (at in listOf(noon, noon.plusSeconds(1))) {
+            assertEquals(listOf("Due"), titles(at))
+            assertTrue(listed(at))
+        }
+    }
+
+    @Test
+    fun `hidden entries leave the counts, never the menu, and the selected view is listed with none`() {
+        val bin = group("Recycle Bin", entries = listOf(entry("Old")))
+        val mail = group("Mail", entries = listOf(coded("a").copy(times = Times.at(noon).copy(expires = true))))
+        val index = VaultIndex.from(vault(root(groups = listOf(mail, bin)), recycleBin = bin.uuid))
+        val all = index.rows(VaultView.All, "").map { it.id } + index.rows(VaultView.RecycleBin, "").map { it.id }
+        assertEquals(listOf("All 0", "OneTimeCodes 0", "Expired 0", "Mail 0", "RecycleBin 0"), index.menu(noon, hidden = all.toSet()).lines())
+
+        val inner = group("Inner")
+        val empty = VaultIndex.from(vault(root(entries = listOf(entry("x")), groups = listOf(group("Outer", groups = listOf(inner))))))
+        assertEquals(listOf("All 1"), empty.menu(noon).lines())
+        for (view in listOf(VaultView.OneTimeCodes, VaultView.Expired, VaultView.RecycleBin)) {
+            assertEquals(listOf("All 1", "$view 0"), empty.menu(noon, selected = view).lines())
+        }
+        assertEquals(listOf("All 1", "Outer -", "  Inner 0"), empty.menu(noon, selected = empty.group(inner.uuid.toString())!!).lines())
+    }
+
+    @Test
+    fun `a repeated group name is qualified as a view and plain in the menu`() {
+        val index = VaultIndex.from(vault(root(groups = listOf(group("Mail", entries = listOf(entry("a"))), group("Work", groups = listOf(group("Mail", entries = listOf(entry("b")))))))))
+        val mails = index.menu(noon).filter { it.groupName == "Mail" }
+        assertEquals(listOf("Root / Mail", "Work / Mail"), mails.map { (it.view as VaultView.Group).label })
+    }
+
+    @Test
+    fun `a group keeps its parent's name in the label when its namesake or itself holds no entries`() {
+        val index = VaultIndex.from(vault(root(groups = listOf(group("Mail"), group("Work", groups = listOf(group("Mail", entries = listOf(entry("b")))))))))
+        assertEquals(listOf("Work / Mail"), index.menu(noon).mapNotNull { (it.view as? VaultView.Group)?.label })
+    }
+
+    private fun open(bytes: ByteArray) = runBlocking { TestVaults.unlock(bytes) }.session.index
+
+    @Test
+    fun `a group outside the bin is found by id with or without entries, the root and binned ones are not`() {
+        val xml = "<Group><UUID>${TestVaults.refUuid(2)}</UUID><Name>Empty</Name></Group>" +
+            "<Group><UUID>${TestVaults.refUuid(3)}</UUID><Name>Bin</Name><Group><UUID>${TestVaults.refUuid(4)}</UUID><Name>Binned</Name></Group></Group>"
+        val meta = "<Generator>test</Generator><RecycleBinEnabled>True</RecycleBinEnabled><RecycleBinUUID>${TestVaults.refUuid(3)}</RecycleBinUUID>"
+        val index = open(TestVaults.rawXmlVault(TestVaults.keePassXml(xml, meta)))
+        fun id(n: Long) = java.util.UUID(0, n).toString()
+        assertEquals(VaultView.Group(id(2), "Empty"), index.group(id(2)))
+        for (n in listOf(1L, 3L, 4L, 9L)) assertNull(index.group(id(n)), "$n")
+    }
+
+    @Test
+    fun `a repeated UUID is reported for each of its ids`() {
+        val index = open(TestVaults.repeatedIdsVault())
+        for (row in index.rows(VaultView.All, "")) assertTrue(index.repeatsEntry(row.id), row.id)
+        for (view in index.views().filterIsInstance<VaultView.Group>()) assertTrue(index.repeatsGroup(view.id), view.id)
+        val plain = open(TestVaults.browserVault(aesRounds = 1_000UL))
+        assertTrue(plain.rows(VaultView.All, "").none { plain.repeatsEntry(it.id) })
+        assertTrue(plain.views().filterIsInstance<VaultView.Group>().none { plain.repeatsGroup(it.id) })
     }
 
     // Standard fields are protected by password only whatever the file's MemoryProtection says,
@@ -150,20 +262,20 @@ class VaultIndexTest {
         )
         val index = VaultIndex.from(vault(root(entries = listOf(stored, entry("Visible")))))
         for (query in listOf("stored-title", "stored-user", "stored.example", "stored notes")) {
-            assertEquals(listOf("stored-title"), index.rows(Chip.All, query).map { it.title }, query)
+            assertEquals(listOf("stored-title"), index.rows(VaultView.All, query).map { it.title }, query)
         }
-        val details = index.details(index.rows(Chip.All, "stored-user").single().id)!!
+        val details = index.details(index.rows(VaultView.All, "stored-user").single().id)!!
         assertEquals(listOf(false, false, false), details.fields.map { it.isProtected })
     }
 
     @Test
     fun `masking and search follow the fixed protection, password only, not the file's Meta`() {
         val index = VaultIndex.from(documentOf(TestVaults.metaProtectedVault()))
-        assertEquals(listOf("Meta Protected"), index.rows(Chip.All, "eve meta.example \"meta notes\"").map { it.title })
-        assertEquals(emptyList(), index.rows(Chip.All, "plain-pass"))
-        assertEquals(emptyList(), index.rows(Chip.All, "4711"))
-        assertEquals(listOf("Meta Protected"), index.rows(Chip.All, "third").map { it.title })
-        val details = index.details(index.rows(Chip.All, "eve").single().id)!!
+        assertEquals(listOf("Meta Protected"), index.rows(VaultView.All, "eve meta.example \"meta notes\"").map { it.title })
+        assertEquals(emptyList(), index.rows(VaultView.All, "plain-pass"))
+        assertEquals(emptyList(), index.rows(VaultView.All, "4711"))
+        assertEquals(listOf("Meta Protected"), index.rows(VaultView.All, "third").map { it.title })
+        val details = index.details(index.rows(VaultView.All, "eve").single().id)!!
         assertEquals(
             listOf("UserName" to false, "Password" to true, "URL" to false, "PIN" to true, "Floor" to false, "Notes" to false),
             details.fields.map { it.name to it.isProtected },
@@ -173,22 +285,22 @@ class VaultIndexTest {
     }
 
     @Test
-    fun `recycled entries stay out of All and search, and show under the recycle bin chip`() {
+    fun `recycled entries stay out of All and search, and show under the recycle bin view`() {
         val bin = group("Recycle Bin", entries = listOf(entry("Old Bank Login")))
         val db = vault(root(entries = listOf(entry("Live")), groups = listOf(bin)), recycleBin = bin.uuid)
         val index = VaultIndex.from(db)
 
-        assertEquals(listOf("Live"), index.rows(Chip.All, "").map { it.title })
-        assertEquals(emptyList(), index.rows(Chip.All, "old bank"))
-        assertEquals(Chip.RecycleBin, index.chips.last())
-        val recycled = index.rows(Chip.RecycleBin, "").single()
+        assertEquals(listOf("Live"), index.rows(VaultView.All, "").map { it.title })
+        assertEquals(emptyList(), index.rows(VaultView.All, "old bank"))
+        assertEquals(VaultView.RecycleBin, index.views().last())
+        val recycled = index.rows(VaultView.RecycleBin, "").single()
         assertEquals("Old Bank Login", recycled.title)
         assertTrue(recycled.inRecycleBin)
     }
 
     @Test
     fun `details list fields in display order with protection flags`() {
-        val id = generated.rows(Chip.All, "").single { it.title == "Example Bank" }.id
+        val id = generated.rows(VaultView.All, "").single { it.title == "Example Bank" }.id
         val details = generated.details(id)!!
 
         assertEquals("Banking", details.groupName)
@@ -215,7 +327,7 @@ class VaultIndexTest {
             "<String><Key>Password</Key><Value Protected=\"True\">{{p:old}}</Value><Value Protected=\"True\">{{p:new}}</Value></String>" +
             "<Binary><Key>x</Key><Key>a.txt</Key><Value Ref=\"0\" /></Binary><Binary><Key>a.txt</Key><Value Ref=\"0\" /></Binary></Entry>"
         val index = VaultIndex.from(fixtures.doc(fixtures.group(10, "G", entry), attachments = listOf("A".toByteArray())))
-        val row = index.rows(Chip.All, "").single()
+        val row = index.rows(VaultView.All, "").single()
         assertEquals("second" to "u", row.title to row.userName)
         val details = index.details(row.id)!!
         assertEquals(listOf("UserName", "Password"), details.fields.map { it.name })
@@ -225,19 +337,19 @@ class VaultIndexTest {
 
     @Test
     fun `details end with notes, omit empty standard fields, and never contain history`() {
-        val mailId = generated.rows(Chip.All, "").single { it.title == "Example Mail" }.id
+        val mailId = generated.rows(VaultView.All, "").single { it.title == "Example Mail" }.id
         val mail = generated.details(mailId)!!
         assertEquals(FieldKind.NOTES, mail.fields.last().kind)
         assertEquals("current-password", mail.fields.single { it.kind == FieldKind.PASSWORD }.value.reveal())
         assertFalse(mail.toString().contains("first-password"))
 
-        val bobId = generated.rows(Chip.All, "").single { it.title == "No password entry" }.id
+        val bobId = generated.rows(VaultView.All, "").single { it.title == "No password entry" }.id
         assertEquals(listOf(FieldKind.USER_NAME), generated.details(bobId)!!.fields.map { it.kind })
     }
 
     @Test
     fun `protected values never appear in toString of any model`() {
-        val all = generated.rows(Chip.All, "").mapNotNull { generated.details(it.id) }
+        val all = generated.rows(VaultView.All, "").mapNotNull { generated.details(it.id) }
         val text = all.toString() + generated.toString()
         for (secret in listOf("current-password", "b@nk-p4ss", "JBSWY3DPEHPK3PXP")) {
             assertFalse(text.contains(secret), secret)
@@ -249,14 +361,14 @@ class VaultIndexTest {
     fun `filtering 1000 entries takes under 100 ms`() {
         val entries = (1..1000).map { entry("Service $it", user = "user$it", notes = "note text $it") }
         val index = VaultIndex.from(vault(root(entries = entries)))
-        repeat(20) { index.rows(Chip.All, "ser") }
-        val times = (1..9).map { measureNanoTime { index.rows(Chip.All, "note text 99") } }.sorted()
+        repeat(20) { index.rows(VaultView.All, "ser") }
+        val times = (1..9).map { measureNanoTime { index.rows(VaultView.All, "note text 99") } }.sorted()
         val medianMs = times[times.size / 2] / 1_000_000.0
         assertTrue(medianMs < 100.0, "median $medianMs ms")
         // Words match separately: "99" also occurs in titles and user names 99, 199, ... 999,
         // 990-998.
-        assertEquals(19, index.rows(Chip.All, "note text 99").size)
-        assertEquals(11, index.rows(Chip.All, "\"note text 99\"").size)
+        assertEquals(19, index.rows(VaultView.All, "note text 99").size)
+        assertEquals(11, index.rows(VaultView.All, "\"note text 99\"").size)
     }
 
     @Test
@@ -266,9 +378,9 @@ class VaultIndexTest {
                 "<Tags>work:mail, home;  ;travel</Tags></Entry>",
         )
         val index = VaultIndex.from(documentOf(TestVaults.rawXmlVault(xml)))
-        assertEquals(1, index.rows(Chip.All, "work:mail").size)
-        assertEquals(SearchMatch(MatchSource.TAG, null, 0..8, "work:mail", 0..8), index.matchFor(index.rows(Chip.All, "").single().id, "work:mail"))
-        for (tag in listOf("home", "travel")) assertEquals(1, index.rows(Chip.All, tag).size, tag)
+        assertEquals(1, index.rows(VaultView.All, "work:mail").size)
+        assertEquals(SearchMatch(MatchSource.TAG, null, 0..8, "work:mail", 0..8), index.matchFor(index.rows(VaultView.All, "").single().id, "work:mail"))
+        for (tag in listOf("home", "travel")) assertEquals(1, index.rows(VaultView.All, tag).size, tag)
     }
 
     @Test
@@ -277,8 +389,8 @@ class VaultIndexTest {
             "<Entry><UUID>AAAAAAAAAAAAAAAAAAAABg==</UUID><String><Key>Title</Key><Value>Gone</Value></String></Entry></Group>"
         val xml = TestVaults.keePassXml(entries = bin, meta = "<RecycleBinUUID>AAAAAAAAAAAAAAAAAAAABQ==</RecycleBinUUID>")
         val index = VaultIndex.from(documentOf(TestVaults.rawXmlVault(xml)))
-        assertEquals(emptyList(), index.rows(Chip.All, ""))
-        assertEquals(listOf("Gone"), index.rows(Chip.RecycleBin, "").map { it.title })
+        assertEquals(emptyList(), index.rows(VaultView.All, ""))
+        assertEquals(listOf("Gone"), index.rows(VaultView.RecycleBin, "").map { it.title })
     }
 
     @Test
@@ -287,7 +399,7 @@ class VaultIndexTest {
             val document = documentOf(bytes)
             val index = VaultIndex.from(document)
             val byEdits = org.onekash.kashpass.vault.doc.DocumentIds.entries(document)
-            val rows = index.rows(Chip.All, "") + index.rows(Chip.RecycleBin, "")
+            val rows = index.rows(VaultView.All, "") + index.rows(VaultView.RecycleBin, "")
             assertEquals(byEdits.keys, rows.map { it.id }.toSet())
             for (row in rows) {
                 val title = byEdits.getValue(row.id).children("String").firstOrNull { it.child("Key")?.text() == "Title" }?.child("Value")?.text()?.takeIf { it.isNotEmpty() }
@@ -308,7 +420,7 @@ class VaultIndexTest {
         val notExpiring = entry("Not expiring").copy(times = Times(created, null, modified, null, expiry, expires = false))
         val noTimes = entry("No times").copy(times = null)
         val index = VaultIndex.from(vault(root(listOf(expiring, notExpiring, noTimes))))
-        val rows = index.rows(Chip.All, "").associateBy { it.title }
+        val rows = index.rows(VaultView.All, "").associateBy { it.title }
 
         val details = index.details(rows.getValue("Expiring").id)!!
         assertEquals(created, details.created)
@@ -327,7 +439,7 @@ class VaultIndexTest {
     @Test
     fun `a KeePass 2 vault's entries read their creation and modification times`() {
         val index = VaultIndex.from(fixture("keepass2-default-aeskdf.kdbx"))
-        for (row in index.rows(Chip.All, "")) {
+        for (row in index.rows(VaultView.All, "")) {
             val details = index.details(row.id)!!
             assertNotNull(details.created, row.title)
             assertNotNull(details.modified, row.title)
@@ -340,38 +452,38 @@ class VaultIndexTest {
             entry("Example Bank", user = "alice", notes = "online login page"),
             entry("Example Mail", user = "bob", notes = "webmail login"),
         ))))
-        assertEquals(listOf("Example Bank"), index.rows(Chip.All, "bank login").map { it.title })
-        assertEquals(listOf("Example Bank"), index.rows(Chip.All, "LOGIN   alice").map { it.title })
-        assertEquals(emptyList(), index.rows(Chip.All, "bank bob"))
-        assertEquals(listOf("Example Mail"), index.rows(Chip.All, "login -alice").map { it.title })
-        assertEquals(listOf("Example Bank"), index.rows(Chip.All, "\"online login\"").map { it.title })
-        assertEquals(emptyList(), index.rows(Chip.All, "\"bank login\""))
+        assertEquals(listOf("Example Bank"), index.rows(VaultView.All, "bank login").map { it.title })
+        assertEquals(listOf("Example Bank"), index.rows(VaultView.All, "LOGIN   alice").map { it.title })
+        assertEquals(emptyList(), index.rows(VaultView.All, "bank bob"))
+        assertEquals(listOf("Example Mail"), index.rows(VaultView.All, "login -alice").map { it.title })
+        assertEquals(listOf("Example Bank"), index.rows(VaultView.All, "\"online login\"").map { it.title })
+        assertEquals(emptyList(), index.rows(VaultView.All, "\"bank login\""))
     }
 
     @Test
-    fun `a query of only quotes matches every entry outside the recycle bin, a blank one keeps the chip`() {
+    fun `a query of only quotes matches every entry outside the recycle bin, a blank one keeps the view`() {
         val bin = group("Recycle Bin", entries = listOf(entry("Old")))
         val work = group("Work", entries = listOf(entry("Desk")))
         val index = VaultIndex.from(vault(root(entries = listOf(entry("Live")), groups = listOf(work, bin)), recycleBin = bin.uuid))
-        val chip = index.chips.filterIsInstance<Chip.Group>().single()
-        assertEquals(listOf("Desk", "Live"), index.rows(chip, "\"\"").map { it.title })
-        assertEquals(listOf("Desk"), index.rows(chip, "   ").map { it.title })
-        assertNull(index.matchFor(index.rows(chip, "\"\"").first().id, "\"\""))
+        val view = index.views().filterIsInstance<VaultView.Group>().single()
+        assertEquals(listOf("Desk", "Live"), index.rows(view, "\"\"").map { it.title })
+        assertEquals(listOf("Desk"), index.rows(view, "   ").map { it.title })
+        assertNull(index.matchFor(index.rows(view, "\"\"").first().id, "\"\""))
     }
 
     @Test
     fun `search ignores accents both ways`() {
         val index = VaultIndex.from(vault(root(entries = listOf(entry("Café Noir"), entry("Istanbul Office"), entry("cafe plain")))))
-        assertEquals(listOf("cafe plain", "Café Noir"), index.rows(Chip.All, "cafe").map { it.title })
-        assertEquals(listOf("cafe plain", "Café Noir"), index.rows(Chip.All, "CAFÉ").map { it.title })
-        assertEquals(listOf("Istanbul Office"), index.rows(Chip.All, "İstanbul").map { it.title })
+        assertEquals(listOf("cafe plain", "Café Noir"), index.rows(VaultView.All, "cafe").map { it.title })
+        assertEquals(listOf("cafe plain", "Café Noir"), index.rows(VaultView.All, "CAFÉ").map { it.title })
+        assertEquals(listOf("Istanbul Office"), index.rows(VaultView.All, "İstanbul").map { it.title })
     }
 
     @Test
     fun `search matches tags an entry inherits from its groups`() {
         val tagged = VaultIndex.from(fixture("keepass2-kdbx41-tags.kdbx"))
-        assertEquals(listOf("Example Bank"), tagged.rows(Chip.All, "money").map { it.title })
-        val bank = tagged.rows(Chip.All, "money").single()
+        assertEquals(listOf("Example Bank"), tagged.rows(VaultView.All, "money").map { it.title })
+        val bank = tagged.rows(VaultView.All, "money").single()
         val match = assertNotNull(tagged.matchFor(bank.id, "money"))
         assertEquals(MatchSource.TAG, match.source)
         assertEquals(listOf("finance", "important"), tagged.details(bank.id)!!.tags)
@@ -380,7 +492,7 @@ class VaultIndexTest {
     @Test
     fun `the reason is the first field holding any included word, highlighting the word that starts first`() {
         val index = VaultIndex.from(vault(root(entries = listOf(entry("Example Bank", user = "alice", notes = "login for alice")))))
-        val row = index.rows(Chip.All, "alice bank").single()
+        val row = index.rows(VaultView.All, "alice bank").single()
         val match = assertNotNull(index.matchFor(row.id, "alice bank"))
         assertEquals(MatchSource.TITLE, match.source)
         assertEquals("Bank", "Example Bank".substring(match.textRange))

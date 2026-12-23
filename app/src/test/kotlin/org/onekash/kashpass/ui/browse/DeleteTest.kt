@@ -25,11 +25,12 @@ import org.onekash.kashpass.session.SaveCoordinator
 import org.onekash.kashpass.session.SessionHolder
 import org.onekash.kashpass.session.Unlocked
 import org.onekash.kashpass.vault.edit.DeleteKind
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.save.SaveResult
 import org.onekash.kashpass.vault.testing.FakeVaultOpener
 import org.onekash.kashpass.vault.testing.FakeVaultSaver
 import org.onekash.kashpass.vault.testing.TestVaults
+import org.onekash.kashpass.vault.testing.views
 import org.robolectric.RobolectricTestRunner
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -54,8 +55,8 @@ class DeleteTest {
     @After
     fun tearDown() = Dispatchers.resetMain()
 
-    private fun titles(chip: Chip = Chip.All) = sessions.current.value!!.session.index.rows(chip, "").map { it.title }
-    private fun id(title: String, chip: Chip = Chip.All) = sessions.current.value!!.session.index.rows(chip, "").first { it.title == title }.id
+    private fun titles(view: VaultView = VaultView.All) = sessions.current.value!!.session.index.rows(view, "").map { it.title }
+    private fun id(title: String, view: VaultView = VaultView.All) = sessions.current.value!!.session.index.rows(view, "").first { it.title == title }.id
 
     private val window = 4.seconds
 
@@ -71,7 +72,7 @@ class DeleteTest {
         assertEquals(0, saver.calls.size)
         advanceUntilIdle()
         assertEquals(1, saver.calls.size)
-        assertTrue("Router" in titles(Chip.RecycleBin))
+        assertTrue("Router" in titles(VaultView.RecycleBin))
         assertFalse("Router" in shown())
         assertEquals(0, vm.uiState.value!!.pendingDeletes)
     }
@@ -96,7 +97,7 @@ class DeleteTest {
         vm.delete(id("Example Mail"), window)
         advanceUntilIdle()
         assertEquals(1, saver.calls.size)
-        assertTrue(titles(Chip.RecycleBin).containsAll(listOf("Router", "Example Mail")))
+        assertTrue(titles(VaultView.RecycleBin).containsAll(listOf("Router", "Example Mail")))
     }
 
     @Test
@@ -105,18 +106,18 @@ class DeleteTest {
         backgroundScope.launch { vm.deletes.collect { events += it } }
         runCurrent()
         vm.delete(id("Router"), window)
-        val old = id("Old Bank", Chip.RecycleBin)
+        val old = id("Old Bank", VaultView.RecycleBin)
         assertEquals(DeleteKind.PERMANENT, vm.deleteKind(old))
         vm.delete(old, window)
         runCurrent()
-        assertTrue("a permanent delete is never staged", "Old Bank" in titles(Chip.RecycleBin))
+        assertTrue("a permanent delete is never staged", "Old Bank" in titles(VaultView.RecycleBin))
         vm.deletePermanently(old)
         runCurrent()
         assertEquals(1, saver.calls.size)
         runCurrent()
         assertEquals(listOf(DeleteEvent.Deleted), events)
-        assertFalse("Old Bank" in titles(Chip.RecycleBin))
-        assertTrue("Router" in titles(Chip.RecycleBin))
+        assertFalse("Old Bank" in titles(VaultView.RecycleBin))
+        assertTrue("Router" in titles(VaultView.RecycleBin))
         advanceUntilIdle()
         assertEquals("the window has nothing left to save", 1, saver.calls.size)
     }
@@ -127,11 +128,11 @@ class DeleteTest {
         backgroundScope.launch { vm.deletes.collect { events += it } }
         runCurrent()
         saver.result = { vault, prepared -> SaveResult.WriteFailed(vault, prepared) }
-        vm.deletePermanently(id("Old Bank", Chip.RecycleBin))
+        vm.deletePermanently(id("Old Bank", VaultView.RecycleBin))
         advanceUntilIdle()
         runCurrent()
         assertEquals(listOf(DeleteEvent.NotSaved), events)
-        assertTrue("Old Bank" in titles(Chip.RecycleBin))
+        assertTrue("Old Bank" in titles(VaultView.RecycleBin))
     }
 
     @Test
@@ -154,7 +155,7 @@ class DeleteTest {
         vm.delete(router, window)
         runCurrent()
         assertEquals(null, vm.uiState.value!!.openEntry)
-        for (row in sessions.current.value!!.session.index.rows(Chip.All, "")) vm.delete(row.id, window)
+        for (row in sessions.current.value!!.session.index.rows(VaultView.All, "")) vm.delete(row.id, window)
         runCurrent()
         assertTrue(vm.uiState.value!!.vaultEmpty)
         vm.undoDeletes()
@@ -192,16 +193,107 @@ class DeleteTest {
     }
 
     @Test
-    fun `a new entry goes to the selected group, else to the top level`() = runTest(dispatcher) {
-        val chips = sessions.current.value!!.session.index.chips
-        val group = chips.filterIsInstance<Chip.Group>().first()
-        vm.selectChip(group)
+    fun `an entry opened during the undo window stays open when the delete is saved`() = runTest(dispatcher) {
+        vm.delete(id("Router"), window)
+        vm.openEntry(id("Example Mail"))
+        runCurrent()
+        assertEquals("Example Mail", vm.uiState.value!!.openEntry?.title)
+        advanceUntilIdle()
+        assertEquals(1, saver.calls.size)
+        assertEquals("Example Mail", vm.uiState.value!!.openEntry?.title)
+    }
+
+    @Test
+    fun `Enter during the undo window opens no deleted entry, then or after the save`() = runTest(dispatcher) {
+        vm.delete(id("Router"), window)
+        vm.setQuery("router")
+        vm.openSingleResult()
+        runCurrent()
+        assertEquals(null, vm.uiState.value!!.openEntry)
+        advanceUntilIdle()
+        assertEquals(1, saver.calls.size)
+        assertEquals(null, vm.uiState.value!!.openEntry)
+    }
+
+    @Test
+    fun `Undo brings an entry back with its match reason, and into One-time codes`() = runTest(dispatcher) {
+        vm.delete(id("Example Mail"), window)
+        vm.setQuery("a-1234")
+        runCurrent()
+        assertEquals(emptyList<String?>(), shown())
+        vm.undoDeletes()
+        runCurrent()
+        assertEquals(listOf<String?>("Example Mail"), shown())
+        assertEquals(1, vm.uiState.value!!.matches.size)
+        vm.setQuery("")
+        vm.selectView(VaultView.OneTimeCodes)
+        vm.delete(id("Example Mail"), window)
+        runCurrent()
+        assertEquals(emptyList<String?>(), shown())
+        assertEquals(VaultView.OneTimeCodes, vm.uiState.value!!.selectedView)
+        vm.undoDeletes()
+        runCurrent()
+        assertEquals(listOf<String?>("Example Mail"), shown())
+    }
+
+    @Test
+    fun `Add in an emptied vault goes to the top level, as its title says`() = runTest(dispatcher) {
+        val group = sessions.current.value!!.session.index.views().filterIsInstance<VaultView.Group>().first { it.label == "Banking" }
+        vm.selectView(group)
+        runCurrent()
         assertEquals(group.id, vm.addTarget())
-        vm.selectChip(Chip.All)
+        for (row in sessions.current.value!!.session.index.rows(VaultView.All, "")) vm.delete(row.id, window)
+        runCurrent()
+        assertTrue(vm.uiState.value!!.vaultEmpty)
         assertEquals(null, vm.addTarget())
-        vm.selectChip(Chip.RecycleBin)
+        advanceUntilIdle()
         assertEquals(null, vm.addTarget())
-        vm.selectChip(group)
+    }
+
+    @Test
+    fun `the query and the selected group stay when a delete is saved`() = runTest(dispatcher) {
+        val group = sessions.current.value!!.session.index.views().filterIsInstance<VaultView.Group>().first { it.label == "Banking" }
+        vm.selectView(group)
+        vm.setQuery("mail")
+        vm.delete(id("Router"), window)
+        advanceUntilIdle()
+        assertEquals(1, saver.calls.size)
+        assertEquals("mail", vm.uiState.value!!.query)
+        assertEquals(group, vm.uiState.value!!.selectedView)
+    }
+
+    @Test
+    fun `One-time codes stays chosen and listed once its last entry is deleted`() = runTest(dispatcher) {
+        fun count() = vm.uiState.value!!.menu.single { it.view == VaultView.OneTimeCodes }.count
+        vm.selectView(VaultView.OneTimeCodes)
+        runCurrent()
+        assertEquals(listOf("Example Mail"), shown())
+        assertEquals(1, count())
+        vm.delete(id("Example Mail"), window)
+        runCurrent()
+        assertEquals(0, count())
+        advanceUntilIdle()
+        assertEquals(1, saver.calls.size)
+        assertEquals(VaultView.OneTimeCodes, vm.uiState.value!!.selectedView)
+        assertEquals(0, count())
+        vm.selectView(VaultView.All)
+        runCurrent()
+        assertTrue(vm.uiState.value!!.menu.none { it.view == VaultView.OneTimeCodes })
+    }
+
+    @Test
+    fun `a new entry goes to the selected group, else to the top level`() = runTest(dispatcher) {
+        val views = sessions.current.value!!.session.index.views()
+        val group = views.filterIsInstance<VaultView.Group>().first()
+        vm.selectView(group)
+        assertEquals(group.id, vm.addTarget())
+        vm.selectView(VaultView.All)
+        assertEquals(null, vm.addTarget())
+        for (view in listOf(VaultView.RecycleBin, VaultView.OneTimeCodes, VaultView.Expired)) {
+            vm.selectView(view)
+            assertEquals("$view", null, vm.addTarget())
+        }
+        vm.selectView(group)
         vm.setQuery("mail")
         assertEquals("a search shows entries from every group", null, vm.addTarget())
     }

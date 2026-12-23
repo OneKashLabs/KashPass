@@ -15,8 +15,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.onekash.kashpass.platform.QrCodeReader
 
 /**
- * Shows the editor while [vm] has an entry open, or the QR scanner over it. Back and Close go to
- * [EditorViewModel.requestClose], which shows "Discard?" before dropping changes. Scan QR code
+ * Shows the editor while [vm] has an entry open, or the QR scanner over it. Close goes to
+ * [EditorViewModel.requestClose], which shows "Discard?" before dropping changes, and Back to
+ * [EditorViewModel.back], which first closes an open group or tag field. Scan QR code
  * asks for the camera permission at the tap, and only then; Choose image opens the Photo Picker,
  * which needs none, between [onPickerOpened] and [onPickerClosed] so leaving for the picker
  * doesn't lock the vault. The generator's Copy goes through [copyToClipboard], which returns
@@ -52,7 +53,7 @@ fun EditorRoute(vm: EditorViewModel, copyToClipboard: (String) -> Boolean, onPic
             vm.readImage(null)
         }
     }
-    BackHandler(enabled = !current.saving && !current.otp.scanning) { vm.requestClose() }
+    BackHandler(enabled = !current.saving && !current.otp.scanning) { vm.back() }
     if (current.otp.scanning) {
         val generation = vm.scanGeneration
         QrScanner(
@@ -99,5 +100,12 @@ fun EditorRoute(vm: EditorViewModel, copyToClipboard: (String) -> Boolean, onPic
         onGroup = vm::selectGroup,
         onSave = vm::save,
         onClose = vm::requestClose,
+        groupNameActions = GroupNameActions(
+            onOpen = vm::openGroupName,
+            onTyped = vm::typeGroupName,
+            onConfirm = vm::confirmGroupName,
+            onCancel = vm::cancelGroupName,
+        ),
+        onTags = vm::changeTags,
     )
 }

@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test
 import org.onekash.kashpass.vault.backup.BackupKind
 import org.onekash.kashpass.vault.doc.OpenedVault
 import org.onekash.kashpass.vault.header.KdfSettings
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.policy.KdfRejection
 import org.onekash.kashpass.vault.storage.StorageFailure
 
@@ -40,7 +40,7 @@ class ReloadTest {
     @Test
     fun `an entry deleted elsewhere is absent from the reloaded session`() = runBlocking<Unit> {
         val session = rig.unlock().session
-        val id = session.index.rows(Chip.All, "").first().id
+        val id = session.index.rows(VaultView.All, "").first().id
         val deleted = org.onekash.kashpass.vault.edit.EntryDelete.delete(session.opened.document, id, java.time.Instant.now())!!
         rig.storage.put(rig.loc, org.onekash.kashpass.vault.doc.VaultXmlCodec.encodeBytes(deleted.document))
         val reloaded = assertIs<RefreshResult.Reloaded>(rig.opener.refresh(rig.loc, session)).opened.session

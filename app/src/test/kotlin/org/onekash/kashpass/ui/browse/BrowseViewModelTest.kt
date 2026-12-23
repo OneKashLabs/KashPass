@@ -24,7 +24,7 @@ import org.junit.runner.RunWith
 import org.onekash.kashpass.session.SessionHolder
 import org.onekash.kashpass.session.Unlocked
 import org.onekash.kashpass.vault.header.KdfSettings
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.index.FieldKind
 import org.onekash.kashpass.vault.index.MatchSource
 import org.onekash.kashpass.vault.index.SearchMatch
@@ -98,33 +98,33 @@ class BrowseViewModelTest {
         unlock()
         val state = vm().state()
         assertEquals(listOf("Example Bank", "Example Mail", "Router", "Work Mail", null), state.rows.map { it.title })
-        assertEquals(Chip.All, state.selectedChip)
+        assertEquals(VaultView.All, state.selectedView)
         assertFalse(state.vaultEmpty)
         val router = state.rows.single { it.title == "Router" }
         assertNull(router.groupName)
     }
 
     @Test
-    fun `chips are All, the groups with entries, then the recycle bin, and they filter`() = runTest(dispatcher) {
+    fun `views are All, One-time codes, the groups with entries, then the recycle bin, and they filter`() = runTest(dispatcher) {
         unlock()
         val vm = vm()
-        val labels = vm.state().chips.map { (it as? Chip.Group)?.label ?: it.toString() }
-        assertEquals(listOf("All", "Banking", "Root / Email", "Work / Email", "RecycleBin"), labels)
+        val labels = vm.state().menu.mapNotNull { it.view }.map { (it as? VaultView.Group)?.label ?: it.toString() }
+        assertEquals(listOf("All", "OneTimeCodes", "Banking", "Root / Email", "Work / Email", "RecycleBin"), labels)
 
-        vm.selectChip(vm.state().chips.first { it is Chip.Group && it.label == "Work / Email" })
+        vm.selectView(vm.state().menu.mapNotNull { it.view }.first { it is VaultView.Group && it.label == "Work / Email" })
         assertEquals(listOf("Work Mail"), vm.titles())
-        vm.selectChip(Chip.RecycleBin)
+        vm.selectView(VaultView.RecycleBin)
         assertEquals(listOf("Old Bank"), vm.titles())
         assertTrue(vm.state().rows.single().inRecycleBin)
-        vm.selectChip(Chip.All)
+        vm.selectView(VaultView.All)
         assertEquals(5, vm.state().rows.size)
     }
 
     @Test
-    fun `a query filters by non-secret text and clearing it returns to the selected chip`() = runTest(dispatcher) {
+    fun `a query filters by non-secret text and clearing it returns to the selected view`() = runTest(dispatcher) {
         unlock()
         val vm = vm()
-        vm.selectChip(vm.state().chips.first { it is Chip.Group && it.label == "Banking" })
+        vm.selectView(vm.state().menu.mapNotNull { it.view }.first { it is VaultView.Group && it.label == "Banking" })
         assertFalse(vm.state().searching)
         vm.setQuery("   ")
         assertFalse(vm.state().searching)
@@ -146,11 +146,16 @@ class BrowseViewModelTest {
         val vm = vm()
         assertTrue(vm.state().letterHeaders)
         assertTrue(vm.state().groupInRows)
-        vm.selectChip(vm.state().chips.first { it is Chip.Group && it.label == "Banking" })
+        vm.selectView(vm.state().menu.mapNotNull { it.view }.first { it is VaultView.Group && it.label == "Banking" })
         assertFalse(vm.state().letterHeaders)
         assertFalse(vm.state().groupInRows)
-        vm.selectChip(Chip.RecycleBin)
+        vm.selectView(VaultView.RecycleBin)
         assertFalse(vm.state().groupInRows)
+        for (view in listOf(VaultView.OneTimeCodes, VaultView.Expired)) {
+            vm.selectView(view)
+            assertFalse(vm.state().letterHeaders)
+            assertTrue(vm.state().groupInRows)
+        }
         vm.setQuery("mail")
         assertFalse(vm.state().letterHeaders)
         assertTrue(vm.state().groupInRows)
@@ -186,9 +191,9 @@ class BrowseViewModelTest {
         vm.setQuery("no-such-thing")
         vm.openSingleResult()
         assertNull(vm.state().openEntry)
-        // A chip holding one entry is not a search result.
+        // A view holding one entry is not a search result.
         vm.setQuery("")
-        vm.selectChip(vm.state().chips.first { it is Chip.Group && it.label == "Work / Email" })
+        vm.selectView(vm.state().menu.mapNotNull { it.view }.first { it is VaultView.Group && it.label == "Work / Email" })
         vm.openSingleResult()
         assertNull(vm.state().openEntry)
     }
@@ -211,7 +216,7 @@ class BrowseViewModelTest {
     }
 
     @Test
-    fun `match reasons are not rebuilt for changes that keep the query and chip`() = runTest(dispatcher) {
+    fun `match reasons are not rebuilt for changes that keep the query and view`() = runTest(dispatcher) {
         unlock()
         val vm = vm()
         vm.setQuery("mail")
@@ -283,6 +288,53 @@ class BrowseViewModelTest {
         sessions.lock()
         unlock()
         assertFalse(vm.state().codeRevealed)
+    }
+
+    @Test
+    fun `previous passwords are read with the entry, closed and masked, and copy one at a time`() = runTest(dispatcher) {
+        unlock()
+        val vm = vm()
+        vm.openEntry(vm.state().rows.single { it.title == "Example Bank" }.id)
+        assertNull("an entry without history has none", vm.state().previous)
+        assertFalse(vm.copyPrevious(0))
+        vm.openEntry(vm.state().rows.single { it.title == "Example Mail" }.id)
+        val previous = vm.state().previous!!
+        assertEquals(listOf("old-mail-pass"), previous.items.map { it.password.reveal() })
+        assertFalse(previous.open)
+        assertTrue(vm.copyPrevious(0))
+        assertFalse(vm.copyPrevious(1))
+        assertEquals(listOf("old-mail-pass"), copies)
+        assertFalse("no password in the state's text", vm.state().toString().contains("old-mail-pass"))
+    }
+
+    @Test
+    fun `a shown previous password is masked again on closing the row, the sheet, another entry and a lock`() = runTest(dispatcher) {
+        unlock()
+        val vm = vm()
+        fun mail() = vm.state().rows.single { it.title == "Example Mail" }.id
+        val hides = listOf<() -> Unit>(
+            { vm.togglePrevious(); vm.togglePrevious() },
+            { vm.closeEntry(); vm.openEntry(mail()); vm.togglePrevious() },
+            { vm.openEntry(vm.state().rows.single { it.title == "Router" }.id); vm.openEntry(mail()); vm.togglePrevious() },
+        )
+        vm.openEntry(mail())
+        vm.togglePrevious()
+        for ((i, hide) in hides.withIndex()) {
+            vm.togglePreviousReveal(0)
+            assertEquals("$i", PreviousPasswordsState(vm.state().previous!!.items, open = true, revealed = setOf(0)), vm.state().previous)
+            hide()
+            assertEquals("$i", PreviousPasswordsState(vm.state().previous!!.items, open = true), vm.state().previous)
+        }
+        vm.togglePreviousReveal(0)
+        vm.togglePreviousReveal(0)
+        assertEquals(emptySet<Int>(), vm.state().previous!!.revealed)
+        vm.togglePreviousReveal(0)
+        sessions.lock()
+        assertNull(vm.current())
+        assertFalse(vm.copyPrevious(0))
+        unlock()
+        vm.openEntry(mail())
+        assertFalse(vm.state().previous!!.open)
     }
 
     @Test
@@ -499,7 +551,7 @@ class BrowseViewModelTest {
         unlock()
         val vm = vm()
         vm.setQuery("mail")
-        vm.selectChip(Chip.RecycleBin)
+        vm.selectView(VaultView.RecycleBin)
         vm.openEntry(vm.state().rows.first().id)
         sessions.lock()
         assertNull(vm.current())
@@ -508,7 +560,7 @@ class BrowseViewModelTest {
         unlock()
         val state = vm.state()
         assertEquals("", state.query)
-        assertEquals(Chip.All, state.selectedChip)
+        assertEquals(VaultView.All, state.selectedView)
         assertNull(state.openEntry)
         assertEquals(5, state.rows.size)
     }

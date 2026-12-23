@@ -5,7 +5,7 @@ import org.onekash.kashpass.vault.xml.XmlElement
 
 /**
  * Turns UUIDs into ids that are unique within one vault. A file with repeated UUIDs opens; the
- * second use of a UUID gets "<uuid>#2", so rows, chips, details and edits never collide.
+ * second use of a UUID gets "<uuid>#2", so rows, views, details and edits never collide.
  */
 internal class UniqueIds {
     private val seen = HashMap<UUID, Int>()
@@ -13,6 +13,11 @@ internal class UniqueIds {
     fun next(uuid: UUID): String {
         val n = seen.merge(uuid, 1, Int::plus)!!
         return if (n == 1) uuid.toString() else "$uuid#$n"
+    }
+
+    companion object {
+        /** True when [id] is one of several ids in [ids] made from one UUID. */
+        fun repeats(id: String, ids: Set<String>): Boolean = '#' in id || "$id#2" in ids
     }
 }
 

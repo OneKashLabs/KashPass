@@ -38,7 +38,7 @@ import org.onekash.kashpass.vault.fixtures.Fixtures
 import org.onekash.kashpass.vault.fixtures.TestFiles
 import org.onekash.kashpass.vault.fixtures.VaultFile
 import org.onekash.kashpass.vault.doc.ProtectedText
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.index.VaultIndex
 import org.onekash.kashpass.vault.testing.FakeBackupStore
 import org.onekash.kashpass.vault.testing.FakeSaveMarkerStore
@@ -79,7 +79,7 @@ class OwnedSaveRoundTripTest {
         val document = VaultXmlCodec.decode(file.bytes, credentials, ContainerRig.LIMITS).let { assertIs<Decoded.Opened>(it, file.name).document }
         assertEquals(Saveability.Saveable, document.saveability, file.name)
         var edited = EntryEdits.add(document, null, EntryDraft("Saved by KashPass", "user", ProtectedText.of("pass"), "", ""), now).document
-        val row = VaultIndex.from(edited).rows(Chip.All, "").firstOrNull { it.title != "Saved by KashPass" }
+        val row = VaultIndex.from(edited).rows(VaultView.All, "").firstOrNull { it.title != "Saved by KashPass" }
         if (row != null) {
             val draft = EntryEdits.draftOf(edited, row.id)!!
             val result = EntryEdits.edit(edited, row.id, EntryDraft(draft.title + " edited", draft.userName, draft.password, draft.url, draft.notes), now)
@@ -92,7 +92,7 @@ class OwnedSaveRoundTripTest {
         val saved = storage.bytes(loc)!!
         val reopened = assertIs<Decoded.Opened>(VaultXmlCodec.decode(saved, credentials, ContainerRig.LIMITS), file.name)
         assertFalse(reopened.bytesAfterEnd, file.name)
-        val titles = VaultIndex.from(reopened.document).rows(Chip.All, "").map { it.title }
+        val titles = VaultIndex.from(reopened.document).rows(VaultView.All, "").map { it.title }
         assertTrue("Saved by KashPass" in titles, file.name)
         if (row != null) assertTrue(row.title + " edited" in titles, file.name)
         assertEquals(named(edited), named(reopened.document), file.name)

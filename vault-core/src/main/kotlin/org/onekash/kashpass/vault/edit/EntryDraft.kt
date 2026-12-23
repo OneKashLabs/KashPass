@@ -5,8 +5,9 @@ import org.onekash.kashpass.vault.otp.OtpChange
 import org.onekash.kashpass.vault.otp.OtpSpec
 
 /**
- * The five standard fields of an entry as the editor holds them, and what the edit does to its
- * one-time code fields ([otp]; [EntryEdits.edit] says which fields).
+ * The five standard fields of an entry as the editor holds them, what the edit does to its
+ * one-time code fields ([otp]; [EntryEdits.edit] says which fields), and its [tags], null to leave
+ * them as they are.
  */
 class EntryDraft(
     val title: String,
@@ -15,6 +16,7 @@ class EntryDraft(
     val url: String,
     val notes: String,
     val otp: OtpChange = OtpChange.Keep,
+    val tags: List<String>? = null,
 ) {
     override fun toString() = "EntryDraft(****)"
 }
@@ -34,8 +36,13 @@ sealed interface EditResult {
 /** Outcome of [EntryEdits.add]: the document with the new entry and the entry's id in the index. */
 class Added(val document: org.onekash.kashpass.vault.doc.VaultDocument, val entryId: String)
 
-/** A group a new entry can go into. [label] is the path below the top level. */
-data class GroupChoice(val id: String, val label: String, val isTopLevel: Boolean)
+/**
+ * A group an entry can go into. [label] is the path below the top level, and [depth] counts its
+ * groups: 0 for the top level, 1 for a group directly below it.
+ */
+data class GroupChoice(val id: String, val label: String, val depth: Int) {
+    val isTopLevel: Boolean get() = depth == 0
+}
 
 /**
  * An entry's one-time code before an edit: [spec] is the code KashPass shows (null when the

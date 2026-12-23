@@ -1,5 +1,17 @@
 package org.onekash.kashpass.ui.browse
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -7,29 +19,29 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import org.onekash.kashpass.ui.components.InlineDeleteConfirm
@@ -38,15 +50,12 @@ import org.onekash.kashpass.ui.components.SwipeRevealRow
 import org.onekash.kashpass.ui.format.BackupFormat
 import org.onekash.kashpass.vault.doc.ReadOnlyReason
 import org.onekash.kashpass.vault.edit.DeleteKind
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SearchBar
-import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -100,28 +109,30 @@ import org.onekash.kashpass.ui.input.noAutofill
 import org.onekash.kashpass.ui.format.UiMessage
 import org.onekash.kashpass.ui.format.KdfFormat
 import org.onekash.kashpass.vault.header.KdfSettings
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.index.EntryField
 import org.onekash.kashpass.vault.index.EntryRow
 import org.onekash.kashpass.vault.index.MatchSource
 import org.onekash.kashpass.vault.index.SearchMatch
+import org.onekash.kashpass.vault.index.isExpired
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 
 /**
- * Shows the unlocked vault: search bar with the Settings action, the banners, group chips and
- * the entry list. All vault state comes from [state]; the screen keeps only UI state (focus,
- * snackbar, scroll). The search field takes focus once per unlock
- * ([BrowseUiState.searchFocusPending]); a touch on the list or its empty message, opening an
- * entry, picking a chip or opening Settings clears it, so the keyboard doesn't stay up. The
- * details sheet opens while [BrowseUiState.openEntry] is set.
+ * Shows the unlocked vault: the title that opens the menu of views and the Settings gear at the top
+ * ([BrowseTopRow]), the banners, the entry list, and search and Add at the bottom. All vault state
+ * comes from [state]; the screen keeps only UI state (focus, menu, snackbar, scroll). The search
+ * field takes focus once per unlock ([BrowseUiState.searchFocusPending]); a touch on the list or
+ * its empty message, opening an entry, the menu or Settings clears it, so the keyboard doesn't stay
+ * up. While the menu is open, everything below the title row is dimmed. The details sheet opens
+ * while [BrowseUiState.openEntry] is set.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(
     state: BrowseUiState,
     onQueryChange: (String) -> Unit,
-    onSelectChip: (Chip) -> Unit,
+    onSelectView: (VaultView) -> Unit,
     onOpenEntry: (String) -> Unit,
     onCloseEntry: () -> Unit,
     onToggleReveal: (String) -> Unit,
@@ -158,7 +169,18 @@ fun BrowseScreen(
     manualTime: Boolean = false,
     onDismissCodeSetUp: () -> Unit = {},
     onToggleCodeReveal: () -> Unit = {},
+    onTogglePrevious: () -> Unit = {},
+    onTogglePreviousReveal: (index: Int) -> Unit = {},
+    onCopyPrevious: (index: Int) -> Boolean = { false },
+    listPosition: ListPosition = rememberListPosition(),
 ) {
+    listPosition.Follow(state)
+    // Back undoes the search, then the view; with neither it leaves the app, which the system
+    // animates only while no handler is enabled. An open sheet or menu has its own window.
+    val inView = state.selectedView != VaultView.All && !state.vaultEmpty
+    BackHandler(enabled = state.query.isNotEmpty() || inView) {
+        if (state.query.isNotEmpty()) onQueryChange("") else onSelectView(VaultView.All)
+    }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -203,76 +225,52 @@ fun BrowseScreen(
         onDeletePermanently = onDeletePermanently,
     )
 
+    var menuShown by remember { mutableStateOf(false) }
+    var topRowHeight by remember { mutableStateOf(0) }
+    val dim = animateFloatAsState(if (menuShown) MENU_DIM else 0f, label = "menu dim")
+    val dimColor = MaterialTheme.colorScheme.scrim
     Scaffold(
-        topBar = {
-            SearchBar(
-                inputField = {
-                    // Initial focus belongs next to the field it targets: the top bar is
-                    // composed during measure, so an effect elsewhere can run before the
-                    // requester is attached
-                    // (developer.android.com/develop/ui/compose/touch-input/focus/request-focus.)
-                    if (state.searchFocusPending) {
-                        LaunchedEffect(Unit) {
-                            // Counted as given only when focus moved, so a failed request retries.
-                            if (searchFocus.requestFocus()) {
-                                keyboard?.show()
-                                onSearchFocused()
-                            }
-                        }
-                    }
-                    SearchBarDefaults.InputField(
-                        query = state.query,
-                        onQueryChange = onQueryChange,
-                        onSearch = {
-                            dropFocus()
-                            onSubmitSearch()
-                        },
-                        modifier = Modifier.focusRequester(searchFocus).noAutofill(),
-                        // Results replace the list below, so the bar never expands over it.
-                        expanded = false,
-                        onExpandedChange = {},
-                        placeholder = { Text(stringResource(R.string.browse_search_placeholder)) },
-                        leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
-                        trailingIcon = {
-                            Row {
-                                if (state.query.isNotEmpty()) {
-                                    IconButton(onClick = { onQueryChange("") }) {
-                                        Icon(painterResource(R.drawable.ic_close), stringResource(R.string.browse_clear_search))
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        // Settings replaces this screen: hide the keyboard first.
-                                        dropFocus()
-                                        onOpenSettings()
-                                    },
-                                ) {
-                                    Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.browse_settings))
-                                }
-                            }
-                        },
-                    )
-                },
-                expanded = false,
-                onExpandedChange = {},
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            ) {}
+        // Both states are read only while drawing, so the fade builds nothing again.
+        modifier = Modifier.drawWithContent {
+            drawContent()
+            if (dim.value > 0f) drawRect(dimColor, topLeft = Offset(0f, topRowHeight.toFloat()), alpha = dim.value)
         },
-        snackbarHost = { if (state.openEntry == null) SnackbarHost(snackbar) },
-        floatingActionButton = {
-            if (state.canEdit) {
-                FloatingActionButton(onClick = {
+        topBar = {
+            BrowseTopRow(
+                state = state,
+                onSelectView = onSelectView,
+                onOpenMenu = dropFocus,
+                onOpenSettings = {
+                    // Settings replaces this screen: hide the keyboard first.
+                    dropFocus()
+                    onOpenSettings()
+                },
+                modifier = Modifier.onSizeChanged { topRowHeight = it.height },
+                onMenuShown = { menuShown = it },
+            )
+        },
+        bottomBar = {
+            SearchAndAddBar(
+                state = state,
+                focus = searchFocus,
+                onQueryChange = onQueryChange,
+                onSubmit = {
+                    dropFocus()
+                    onSubmitSearch()
+                },
+                onFocused = onSearchFocused,
+                onAdd = {
                     dropFocus()
                     onAdd()
-                }) {
-                    Icon(painterResource(R.drawable.ic_add), stringResource(R.string.browse_add))
-                }
-            }
+                },
+            )
         },
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+        snackbarHost = { if (state.openEntry == null) SnackbarHost(snackbar) },
     ) { padding ->
-        // The list scrolls behind the navigation bar, so only its content is inset at the bottom.
-        val bottom = padding.calculateBottomPadding()
-        Column(Modifier.padding(top = padding.calculateTopPadding()).fillMaxSize()) {
+        // Passed on unread: it changes on each frame the keyboard moves, and reading it here would
+        // build the whole list again each time.
+        Column(Modifier.padding(padding).fillMaxSize()) {
             val clearsFocus = Modifier.clearFocusOnTouch(dropFocus)
             if (state.biometricOffer) {
                 LaunchedEffect(Unit) { onOfferShown() }
@@ -282,22 +280,6 @@ fun BrowseScreen(
             state.olderThan?.let { OlderFileBannerRow(it, !state.working, onAcceptOlderFile) }
             state.weakKdf?.let { WeakBanner(it, onDismissWeakWarning) }
             if (state.bytesAfterEnd) BytesAfterEndRow(onDismissBytesAfterEnd)
-            if (!searching && !state.vaultEmpty) {
-                ChipRow(state.chips, state.selectedChip) { chip ->
-                    dropFocus()
-                    onSelectChip(chip)
-                }
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
-                if (state.selectedChip != Chip.All) {
-                    Text(
-                        pluralStringResource(R.plurals.browse_entry_count, state.rows.size, state.rows.size),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 16.dp, top = 8.dp),
-                    )
-                }
-            }
             when {
                 state.vaultEmpty && !searching -> EmptyVault(
                     // No Kash while a warning banner shows above the list.
@@ -305,8 +287,9 @@ fun BrowseScreen(
                     modifier = clearsFocus,
                 )
                 state.rows.isEmpty() && searching -> Message(stringResource(R.string.browse_no_matches, state.query.trim()), clearsFocus)
+                state.rows.isEmpty() -> Message(stringResource(R.string.browse_no_entries_here), clearsFocus)
                 // Opening drops focus too, for clicks that send no touch (TalkBack, a key).
-                else -> EntryList(state, swipe, PaddingValues(bottom = bottom), clearsFocus) { id ->
+                else -> EntryList(state, listPosition.scroll, swipe, clearsFocus) { id ->
                     dropFocus()
                     onOpenEntry(id)
                 }
@@ -346,6 +329,11 @@ fun BrowseScreen(
             onDismissCodeSetUp = onDismissCodeSetUp,
             codeRevealed = state.codeRevealed,
             onToggleCodeReveal = onToggleCodeReveal,
+            previous = state.previous,
+            previousActions = PreviousPasswordActions(onTogglePrevious, onTogglePreviousReveal) { index, copied, failed ->
+                val message = if (onCopyPrevious(index)) copied else failed
+                scope.launch { snackbar.showMessage(message, dismiss) }
+            },
             onCopyCode = { code, copied, failed ->
                 val message = if (onCopyCode(code)) copied else failed
                 scope.launch { snackbar.showMessage(message, dismiss) }
@@ -353,6 +341,8 @@ fun BrowseScreen(
         )
     }
 }
+
+private const val MENU_DIM = 0.5f
 
 /**
  * Shows the one-time offer of biometric unlock after a password unlock, above the list so it covers
@@ -479,18 +469,69 @@ private fun DeleteEvent.message(): Int = when (this) {
     DeleteEvent.NotSaved -> R.string.save_failed_generic
 }
 
+/**
+ * Shows the search field and the Add button at the bottom, above the keyboard while it is open. Add
+ * is hidden while searching and in a vault that can't be saved, and disabled while a save runs.
+ */
 @Composable
-private fun ChipRow(chips: List<Chip>, selected: Chip, onSelect: (Chip) -> Unit) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(chips, key = { it.key() }) { chip ->
-            FilterChip(
-                selected = chip == selected,
-                onClick = { onSelect(chip) },
-                label = { Text(chip.label(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+private fun SearchAndAddBar(
+    state: BrowseUiState,
+    focus: FocusRequester,
+    onQueryChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onFocused: () -> Unit,
+    onAdd: () -> Unit,
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val name = stringResource(R.string.browse_search_placeholder)
+    Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Initial focus belongs next to the field it targets: the bar is composed during
+            // measure, so an effect elsewhere can run before the requester is attached
+            // (developer.android.com/develop/ui/compose/touch-input/focus/request-focus.)
+            if (state.searchFocusPending) {
+                LaunchedEffect(Unit) {
+                    // Counted as given only when focus moved, so a failed request retries.
+                    if (focus.requestFocus()) {
+                        keyboard?.show()
+                        onFocused()
+                    }
+                }
+            }
+            val container = MaterialTheme.colorScheme.surfaceContainerHigh
+            TextField(
+                value = state.query,
+                onValueChange = onQueryChange,
+                // Named, since the placeholder leaves once there is a query.
+                modifier = Modifier.weight(1f).focusRequester(focus).noAutofill().semantics { contentDescription = name },
+                placeholder = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
+                trailingIcon = if (state.query.isEmpty()) null else ({
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(painterResource(R.drawable.ic_close), stringResource(R.string.browse_clear_search))
+                    }
+                }),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                shape = CircleShape,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = container,
+                    unfocusedContainerColor = container,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                ),
             )
+            if (state.readOnly == null && !state.searching) {
+                FilledTonalIconButton(onClick = onAdd, enabled = state.canEdit, shape = RoundedCornerShape(16.dp), modifier = Modifier.size(56.dp)) {
+                    Icon(painterResource(R.drawable.ic_add), stringResource(R.string.browse_add))
+                }
+            }
         }
     }
 }
@@ -516,17 +557,16 @@ class SwipeActions(
 
 // Contacts-style list with pinned letter headers (developer.android.com/develop/ui/compose/lists).
 @Composable
-private fun EntryList(state: BrowseUiState, swipe: SwipeActions, contentPadding: PaddingValues, modifier: Modifier, onOpen: (String) -> Unit) {
+private fun EntryList(state: BrowseUiState, listState: LazyListState, swipe: SwipeActions, modifier: Modifier, onOpen: (String) -> Unit) {
     val entries = if (state.letterHeaders) withLetterHeaders(state.rows) else state.rows.map { ListEntry.Row(it) }
     val style = matchStyle(MaterialTheme.colorScheme.primaryContainer)
-    val listState = rememberLazyListState()
     // Scrolling closes an open row.
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { if (it) swipe.revealed.close() }
     }
     // A tap with a row open only closes it.
     val open: (String) -> Unit = { id -> if (!swipe.revealed.close()) onOpen(id) }
-    LazyColumn(modifier.fillMaxSize().testTag(LIST_TAG), state = listState, contentPadding = contentPadding) {
+    LazyColumn(modifier.fillMaxSize().testTag(LIST_TAG), state = listState) {
         for (entry in entries) {
             when (entry) {
                 is ListEntry.Header -> stickyHeader(key = entry.key) { LetterHeader(entry.letter) }
@@ -550,7 +590,7 @@ private fun EntryList(state: BrowseUiState, swipe: SwipeActions, contentPadding:
                         ) { actions ->
                             EntryRowItem(
                                 row, state.groupInRows, state.matches[row.id], style,
-                                expired = EntryTimes.isExpired(row.expiry, state.now), actions = actions, onOpen = open,
+                                expired = isExpired(row.expiry, state.now), actions = actions, onOpen = open,
                             )
                         }
                     }
@@ -593,7 +633,7 @@ private fun EntryRowItem(
     val title = row.title ?: stringResource(R.string.browse_untitled)
     val group = when {
         !showGroup -> null
-        row.inRecycleBin -> stringResource(R.string.browse_chip_recycle_bin)
+        row.inRecycleBin -> stringResource(R.string.browse_view_recycle_bin)
         else -> row.groupName
     }
     // The match's textRange is in the same string the row shows for these three sources.
@@ -787,16 +827,3 @@ private fun weakText(kdf: KdfSettings): String = when (kdf) {
 
 // Plural rules take an Int; a count past Int.MAX_VALUE is clamped, which reads as plural.
 private fun quantity(n: ULong): Int = n.coerceAtMost(Int.MAX_VALUE.toULong()).toInt()
-
-@Composable
-private fun Chip.label(): String = when (this) {
-    Chip.All -> stringResource(R.string.browse_chip_all)
-    is Chip.Group -> label
-    Chip.RecycleBin -> stringResource(R.string.browse_chip_recycle_bin)
-}
-
-private fun Chip.key(): String = when (this) {
-    Chip.All -> "all"
-    is Chip.Group -> "group:$id"
-    Chip.RecycleBin -> "bin"
-}

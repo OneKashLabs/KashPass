@@ -226,9 +226,9 @@ class FieldRefsTest {
     @Test
     fun `the index never holds resolved values`() {
         val index = VaultIndex.from(documentOf(TestVaults.referenceVault()))
-        val holder = index.rows(Chip.All, "Reference Holder").single()
+        val holder = index.rows(VaultView.All, "Reference Holder").single()
         assertEquals("{REF:U@T:Example Bank}", holder.userName)
         // Entry 14's references resolve to "bob"; the search finds only stored text holding it.
-        assertEquals(listOf("Example Bank", "Probes"), index.rows(Chip.All, "bob").map { it.title })
+        assertEquals(listOf("Example Bank", "Probes"), index.rows(VaultView.All, "bob").map { it.title })
     }
 }

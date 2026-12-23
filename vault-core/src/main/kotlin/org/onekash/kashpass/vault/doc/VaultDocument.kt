@@ -111,9 +111,10 @@ internal class GroupView(val element: XmlElement, private val document: VaultDoc
     val tags: List<String> get() = Tags.split(element.child("Tags")?.text())
 }
 
-/** Splits tags on ',' and ';', trimmed, with no empty tags. */
+/** Splits tags at [SEPARATORS], trimmed, with no empty tags. */
 internal object Tags {
-    fun split(text: String?): List<String> = text.orEmpty().split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+    const val SEPARATORS = ",;"
+    fun split(text: String?): List<String> = text.orEmpty().split(*SEPARATORS.toCharArray()).map { it.trim() }.filter { it.isNotEmpty() }
 }
 
 /** Read access to an `Entry` element. */

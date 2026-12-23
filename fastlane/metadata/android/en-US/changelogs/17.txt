@@ -1,0 +1,10 @@
+• One-time codes (TOTP), set up from a QR code, an image or a typed key
+• The camera permission, asked for only when you scan a QR code
+• Passwords made from words, more generator options, Copy and Undo
+• A menu in the title with your groups, One-time codes and Expired
+• Tags, new groups and moving entries between groups
+• An entry's previous passwords
+• Search and Add are at the bottom, and the editor has larger Cancel and Save buttons
+• A new entry needs a title and starts with an empty password
+• Your search, group and open entry stay after a save or reload
+• A failed reload keeps your edits

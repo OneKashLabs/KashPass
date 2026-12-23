@@ -22,7 +22,7 @@ import org.onekash.kashpass.vault.edit.EntryDelete
 import org.onekash.kashpass.vault.edit.EntryDraft
 import org.onekash.kashpass.vault.edit.EntryEdits
 import org.onekash.kashpass.vault.edit.EditResult
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.open.VaultSession
 import org.onekash.kashpass.vault.testing.FakeVaultOpener
 import org.onekash.kashpass.vault.testing.FakeVaultSaver
@@ -50,8 +50,8 @@ class StagedDeleteTest {
     }
 
     private fun index() = sessions.current.value!!.session.index
-    private fun id(title: String, chip: Chip = Chip.All) = index().rows(chip, "").first { it.title == title }.id
-    private fun titles(chip: Chip = Chip.All) = index().rows(chip, "").map { it.title }
+    private fun id(title: String, view: VaultView = VaultView.All) = index().rows(view, "").first { it.title == title }.id
+    private fun titles(view: VaultView = VaultView.All) = index().rows(view, "").map { it.title }
     private fun saves() = saver.calls.count { it.first == "save" }
 
     @Test
@@ -68,7 +68,7 @@ class StagedDeleteTest {
         assertEquals(1, saves())
         assertFalse("Router" in titles())
         assertFalse("Example Mail" in titles())
-        assertTrue("Router" in titles(Chip.RecycleBin))
+        assertTrue("Router" in titles(VaultView.RecycleBin))
         assertEquals(PendingDeletes(emptyList(), emptySet()), coordinator.pendingDeletes.value)
     }
 
@@ -114,7 +114,7 @@ class StagedDeleteTest {
 
     @Test
     fun `a permanent delete can't be staged, and a delete that became permanent is dropped`() = scope.runTest {
-        assertFalse(coordinator.stageDelete(id("Old Bank", Chip.RecycleBin), window))
+        assertFalse(coordinator.stageDelete(id("Old Bank", VaultView.RecycleBin), window))
         val router = id("Router")
         coordinator.stageDelete(router, window)
         // The file changed: Router is in the bin, so a delete would be permanent.
@@ -123,7 +123,7 @@ class StagedDeleteTest {
         sessions.replace(unlocked, VaultSession.from(unlocked.session.opened.withDocument(moved)))
         advanceUntilIdle()
         assertEquals("nothing left to save", 0, saves())
-        assertTrue("Router" in titles(Chip.RecycleBin))
+        assertTrue("Router" in titles(VaultView.RecycleBin))
     }
 
     @Test

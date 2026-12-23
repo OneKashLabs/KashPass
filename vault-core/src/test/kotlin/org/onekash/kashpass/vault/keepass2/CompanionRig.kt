@@ -15,6 +15,7 @@ import org.onekash.kashpass.vault.edit.EditResult
 import org.onekash.kashpass.vault.edit.EntryDelete
 import org.onekash.kashpass.vault.edit.EntryDraft
 import org.onekash.kashpass.vault.edit.EntryEdits
+import org.onekash.kashpass.vault.edit.EntryGroups
 import org.onekash.kashpass.vault.fixtures.TestFiles
 import org.onekash.kashpass.vault.fixtures.VaultFile
 import org.onekash.kashpass.vault.open.OpenResult
@@ -106,7 +107,7 @@ internal object CompanionRig {
             // The editor starts a new entry from the vault's defaults (newDraft); the user types
             // the rest.
             val start = EntryEdits.newDraft(document, ProtectedText.of(op.password))
-            val draft = EntryDraft(op.title, start.userName, start.password, op.url, op.notes)
+            val draft = EntryDraft(op.title, start.userName, start.password, op.url, op.notes, tags = listOf(op.tags))
             EntryEdits.add(document, op.group?.let(::id), draft, now, Uuids.parse(op.uuid)!!).document
         }
         is CompanionOp.Delete -> EntryDelete.delete(document, id(op.entry), now)?.document ?: fail("$what: no entry ${op.entry}")
@@ -116,6 +117,17 @@ internal object CompanionRig {
             otpEdit(document, op.entry, OtpChange.Set(input.setup), now, what)
         }
         is CompanionOp.RemoveOtp -> otpEdit(document, op.entry, OtpChange.Remove, now, what)
+        is CompanionOp.SetTags -> {
+            val id = id(op.entry)
+            val d = EntryEdits.draftOf(document, id) ?: fail("$what: no entry ${op.entry}")
+            when (val r = EntryEdits.edit(document, id, EntryDraft(d.title, d.userName, d.password, d.url, d.notes, tags = listOf(op.tags)), now)) {
+                is EditResult.Changed -> r.document
+                EditResult.Unchanged -> document
+                else -> fail("$what $op: $r")
+            }
+        }
+        is CompanionOp.AddGroup -> EntryGroups.add(document, op.name, now, Uuids.parse(op.uuid)!!).document
+        is CompanionOp.Move -> EntryGroups.move(document, id(op.entry), op.group?.let(::id), now).document
     }
 
     // The editor's save with only the one-time code changed.

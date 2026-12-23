@@ -42,7 +42,7 @@ class KeePass2SaveTest {
     fun `a save writes Generator KashPass and keeps control characters KeePass 2 reads back`() {
         val source = VaultFile("meta-protected.kdbx", org.onekash.kashpass.vault.testing.TestVaults.metaProtectedVault())
         val document = VaultXmlCodec.open(source.bytes, TestFiles.credentials(source), ContainerRig.LIMITS)
-        val id = org.onekash.kashpass.vault.index.VaultIndex.from(document).rows(org.onekash.kashpass.vault.index.Chip.All, "eve").single().id
+        val id = org.onekash.kashpass.vault.index.VaultIndex.from(document).rows(org.onekash.kashpass.vault.index.VaultView.All, "eve").single().id
         val draft = org.onekash.kashpass.vault.edit.EntryEdits.draftOf(document, id)!!
         val edited = org.onekash.kashpass.vault.edit.EntryEdits.edit(
             document, id,

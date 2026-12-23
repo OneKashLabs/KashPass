@@ -20,15 +20,32 @@ data class EntryRow(
     val hasCode: Boolean = false,
 )
 
-/** A filter chip above the list. */
-sealed interface Chip {
+/** Returns true when [expiry] is at or before [now]; a null [expiry] never expires. */
+fun isExpired(expiry: Instant?, now: Instant): Boolean = expiry != null && !expiry.isAfter(now)
+
+/** What the list shows while nothing is searched for, chosen in the menu. */
+sealed interface VaultView {
 
     /** Every entry outside the recycle bin. */
-    data object All : Chip
+    data object All : VaultView
+
+    /** Entries outside the recycle bin that give a one-time code ([EntryRow.hasCode]). */
+    data object OneTimeCodes : VaultView
+
+    /** Entries outside the recycle bin that have expired ([isExpired]). */
+    data object Expired : VaultView
 
     /** Entries held directly by one group; [label] reads "Parent / Name" when names repeat. */
-    data class Group(val id: String, val label: String) : Chip
+    data class Group(val id: String, val label: String) : VaultView
 
-    /** Entries in the recycle bin, shown only when this chip is selected. */
-    data object RecycleBin : Chip
+    /** Entries in the recycle bin, which no other view and no search shows. */
+    data object RecycleBin : VaultView
 }
+
+/**
+ * One line of the menu of views. [groupName] is a group's own name, null for the other views;
+ * [view] is null for a group that holds entries only in its subgroups, which can't be chosen.
+ * [depth] is 0 for a top-level group and grows by one per level. [count] is the number of rows
+ * [view] lists.
+ */
+data class MenuItem(val view: VaultView?, val groupName: String?, val depth: Int, val count: Int)

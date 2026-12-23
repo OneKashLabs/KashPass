@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import org.onekash.kashpass.R
+import org.onekash.kashpass.vault.index.isExpired
 
 /** Elapsed time, in the units the entry sheet, the read-only banner and the lock screen show. */
 sealed interface Ago {
@@ -56,9 +57,6 @@ object EntryTimes {
             else -> Period.between(then, today).toTotalMonths().takeIf { it < 12 }?.let { Ago.Months(it.coerceAtLeast(1).toInt()) }
         }
     }
-
-    /** Returns true when [expiry] is at or before [now]; a null [expiry] never expires. */
-    fun isExpired(expiry: Instant?, now: Instant): Boolean = expiry != null && !expiry.isAfter(now)
 
     /** Returns the state of [expiry] at [now]; a null [expiry] means the entry doesn't expire. */
     fun expiry(expiry: Instant?, now: Instant, zone: ZoneId): Expiry = when {

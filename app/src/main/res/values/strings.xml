@@ -76,8 +76,13 @@
     <!-- Vault browser -->
     <string name="browse_search_placeholder">Search entries</string>
     <string name="browse_clear_search">Clear search</string>
-    <string name="browse_chip_all">All</string>
-    <string name="browse_chip_recycle_bin">Recycle bin</string>
+    <string name="browse_view_all">All entries</string>
+    <string name="browse_view_codes">One-time codes</string>
+    <string name="browse_view_recycle_bin">Recycle bin</string>
+    <string name="browse_menu_expanded">Expanded</string>
+    <string name="browse_menu_collapsed">Collapsed</string>
+    <string name="browse_results">Results</string>
+    <string name="browse_no_entries_here">No entries here</string>
     <string name="browse_untitled">(untitled)</string>
     <string name="browse_empty_vault">No entries in this vault</string>
     <string name="browse_no_matches">No matches for \"%1$s\"</string>
@@ -94,6 +99,10 @@
     <plurals name="browse_entry_count">
         <item quantity="one">%d entry</item>
         <item quantity="other">%d entries</item>
+    </plurals>
+    <plurals name="browse_match_count">
+        <item quantity="one">%d match</item>
+        <item quantity="other">%d matches</item>
     </plurals>
 
     <!-- Entry details -->
@@ -136,12 +145,17 @@
     <string name="entry_copied">%1$s copied. Clears in 30 s.</string>
     <string name="entry_copy_failed">Couldn\'t copy %1$s.</string>
     <string name="entry_hidden">Hidden</string>
+    <string name="entry_previous">Previous passwords (%1$d)</string>
+    <string name="entry_previous_one">Previous password</string>
+    <string name="entry_previous_until">Until %1$s</string>
+    <string name="entry_previous_spoken">previous password until %1$s</string>
     <string name="entry_attachments">Attachments</string>
     <string name="entry_attachment_later">Can\'t be opened in KashPass</string>
     <string name="field_title">Title</string>
     <string name="editor_title_new">New entry</string>
     <string name="editor_title_edit">Edit entry</string>
-    <string name="editor_close">Close without saving</string>
+    <string name="editor_title_missing">Add a title to save</string>
+    <string name="editor_cancel">Cancel</string>
     <string name="editor_discard_confirm">Discard?</string>
     <string name="editor_save">Save</string>
     <string name="editor_saving">Saving…</string>
@@ -153,8 +167,8 @@
     </plurals>
     <string name="editor_generate">Generate password</string>
     <string name="editor_generate_now">Generate a password now</string>
-    <string name="editor_options_open">Open</string>
-    <string name="editor_options_closed">Closed</string>
+    <string name="row_open">Open</string>
+    <string name="row_closed">Closed</string>
     <plurals name="editor_words">
         <item quantity="one">%1$d word</item>
         <item quantity="other">%1$d words</item>
@@ -195,6 +209,18 @@
     <string name="editor_undo_description">Undo, bring back the old password</string>
     <string name="editor_group">Group</string>
     <string name="editor_group_top_level">Top level</string>
+    <string name="editor_new_group">New group…</string>
+    <string name="editor_new_group_name">New group name</string>
+    <string name="editor_new_group_note">Created at the top level when you save.</string>
+    <string name="editor_new_group_taken">You already have this group. The entry goes there.</string>
+    <string name="editor_new_group_chosen">New group. Created when you save.</string>
+    <string name="editor_new_group_use">Use this group</string>
+    <string name="editor_field_cancel">Cancel</string>
+    <string name="editor_tags">Tags</string>
+    <string name="editor_add_tag">Add tag</string>
+    <string name="editor_tag">Tag</string>
+    <string name="editor_create_tag">Create \"%1$s\"</string>
+    <string name="editor_remove_tag">Remove tag %1$s</string>
     <string name="otp_section">Two-step verification (TOTP)</string>
     <string name="otp_scan">Scan QR code</string>
     <string name="otp_choose_image">Choose image</string>
@@ -253,6 +279,8 @@
     <string name="notice_reload_failed">Couldn\'t reload the file. Your edits are still here.</string>
     <string name="notice_check_failed">Couldn\'t read the file to check for changes. Try again.</string>
     <string name="notice_saved">Saved</string>
+    <string name="notice_saved_in">Saved in %1$s</string>
+    <string name="notice_saved_top">Saved at the top level</string>
     <string name="save_not_writable">This file\'s app allows reading only.</string>
     <string name="save_no_write_grant">KashPass can only read this file. Choose it again to allow changes.</string>
     <string name="save_not_content">This file can\'t be saved from KashPass. Choose it again from the file picker.</string>
@@ -372,7 +400,7 @@
     <string name="about_support_detail">Thank you to everyone who already does</string>
     <string name="about_url_source" translatable="false">https://github.com/OneKashLabs/KashPass</string>
     <string name="about_url_issues" translatable="false">https://github.com/OneKashLabs/KashPass/issues</string>
-    <string name="about_url_support" translatable="false">https://github.com/sponsors/one-kash</string>
+    <string name="about_url_support" translatable="false">https://onekash.org/donate/</string>
     <string name="lock_unlock_anyway">Unlock anyway</string>
     <string name="lock_slow_kdf">This file now takes about %1$d times longer to unlock than before. If you didn\'t change its settings in KeePass 2, don\'t continue.</string>
     <string name="lock_slow_kdf_first">This file\'s unlock settings are about %1$d times KeePass 2\'s default. Unlocking can take minutes.</string>

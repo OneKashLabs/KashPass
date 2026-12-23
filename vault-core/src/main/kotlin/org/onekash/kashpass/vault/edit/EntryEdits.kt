@@ -5,9 +5,9 @@ import java.util.UUID
 import org.onekash.kashpass.vault.doc.BinaryPool
 import org.onekash.kashpass.vault.doc.DocumentIds
 import org.onekash.kashpass.vault.doc.EntryParts
+import org.onekash.kashpass.vault.doc.EntryView
 import org.onekash.kashpass.vault.doc.FieldText
 import org.onekash.kashpass.vault.doc.GroupView
-import org.onekash.kashpass.vault.doc.KdbxTime
 import org.onekash.kashpass.vault.doc.ProtectedText
 import org.onekash.kashpass.vault.doc.Uuids
 import org.onekash.kashpass.vault.doc.VaultDocument
@@ -18,12 +18,11 @@ import org.onekash.kashpass.vault.otp.OtpReading
 import org.onekash.kashpass.vault.otp.OtpSpec
 import org.onekash.kashpass.vault.xml.XmlChars
 import org.onekash.kashpass.vault.xml.XmlElement
-import org.onekash.kashpass.vault.xml.XmlText
 
 /**
  * Edits and adds entries on a copy of the document; the input document is never changed. Entries
  * are named by the ids the index shows. [EditEntryTest] and [AddEntryTest] pin each rule, and
- * [EntryEditsOtpTest] the one-time code rules.
+ * [EntryEditsOtpTest] the one-time code rules, [EntryTagsTest] the tag rules.
  */
 object EntryEdits {
 
@@ -42,7 +41,10 @@ object EntryEdits {
     private const val ICON_EMAIL_BOX = 25
     private val FOLDER_ICONS = setOf(48, 49, 50)
 
-    /** Returns the entry's standard fields as a draft, or null when [entryId] is unknown. */
+    /**
+     * Returns the entry's standard fields and its tags ([EntryTags]) as a draft, or null when
+     * [entryId] is unknown.
+     */
     fun draftOf(document: VaultDocument, entryId: String): EntryDraft? {
         val entry = DocumentIds.entries(document)[entryId] ?: return null
         val values = current(document, entry)
@@ -52,6 +54,7 @@ object EntryEdits {
             password = values["Password"].protected(),
             url = values["URL"].plain(),
             notes = values["Notes"].plain(),
+            tags = tagsOf(document, entry),
         )
     }
 
@@ -90,7 +93,8 @@ object EntryEdits {
         EntryDraft("", document.meta.defaultUserName, password, "", "")
 
     /**
-     * Saves [draft] into the entry: when a field differs (whitespace counts), the entry's previous
+     * Saves [draft] into the entry: when a field differs (whitespace counts) or its tags do
+     * ([EntryTags]; their order does not count), the entry's previous
      * version is appended to the end of its history (its last `History` block) with every History
      * of its own left out and everything else kept; the changed fields are set, each in the last
      * `Value` of the last `String` with its key ([EntryParts]), keeping each one's protection or
@@ -109,6 +113,8 @@ object EntryEdits {
      * and an `otp` field holding an otpauth link or a KeeOtp value (`key=`). Remove deletes all
      * of these and `TimeOtp-Secret-Base32`. Counter-based `HmacOtp-*` fields stay. A change to
      * these fields alone is a change like any other.
+     *
+     * Changed tags are written sorted, joined with ';'; unchanged ones keep their stored text.
      */
     fun edit(document: VaultDocument, entryId: String, draft: EntryDraft, now: Instant): EditResult {
         if (DocumentIds.entries(document)[entryId] == null) return EditResult.EntryNotFound
@@ -121,13 +127,15 @@ object EntryEdits {
         val current = current(copy, entry)
         val changed = STANDARD.filter { !same(current[it], entered.getValue(it)) }
         val otp = otpChanges(current, draft.otp)
-        if (changed.isEmpty() && otp.isEmpty()) return EditResult.Unchanged
+        val tags = draft.tags?.let(::cleanTags)?.takeIf { it != tagsOf(copy, entry) }
+        if (changed.isEmpty() && otp.isEmpty() && tags == null) return EditResult.Unchanged
         snapshot(copy, entry)
         for (key in changed) setField(copy, entry, key, wanted.getValue(key))
         for ((key, value) in otp) {
             if (value == null) removeField(copy, entry, key) else setField(copy, entry, key, value, protect = key == OtpKey.SECRET_BASE32)
         }
-        touch(entry, now)
+        if (tags != null) setTags(copy, entry, tags)
+        touch(entry, now, modified = true)
         HistoryTrim.maintain(copy, entry)
         return EditResult.Changed(copy)
     }
@@ -136,7 +144,7 @@ object EntryEdits {
      * Adds an entry built from [draft] to the group [groupId] (the top level when null): a new
      * [uuid], every time [now], not expiring, a usage count of 1, all five standard fields
      * protected by the vault's memory protection settings, the one-time code fields a
-     * [OtpChange.Set] writes ([edit]), the icon taken from the group (a key
+     * [OtpChange.Set] writes ([edit]), the draft's tags, the icon taken from the group (a key
      * for a folder icon, an email icon for an email box), written in the KDBX element order.
      * Characters XML 1.0 forbids are removed from the fields written in clear, as [edit] does.
      * Refuses the recycle bin.
@@ -148,18 +156,13 @@ object EntryEdits {
         require(!inRecycleBin(copy, group)) { "entries are never added to the recycle bin" }
         val view = GroupView(group, copy)
         val wanted = wanted(sanitized(draft, protectedKeys(document, null)))
-        val time = KdbxTime.format(now)
         val entry = XmlElement("Entry")
         entry.append(leaf("UUID", Uuids.format(uuid)))
         entry.append(leaf("IconID", entryIcon(view.iconId).toString()))
         view.customIconUuid?.takeIf { it != Uuids.ZERO }?.let { entry.append(leaf("CustomIconUUID", Uuids.format(it))) }
-        for (name in listOf("ForegroundColor", "BackgroundColor", "OverrideURL", "Tags")) entry.append(XmlElement(name))
-        val times = XmlElement("Times")
-        for (name in listOf("CreationTime", "LastModificationTime", "LastAccessTime", "ExpiryTime")) times.append(leaf(name, time))
-        times.append(leaf("Expires", "False"))
-        times.append(leaf("UsageCount", "1"))
-        times.append(leaf("LocationChanged", time))
-        entry.append(times)
+        for (name in listOf("ForegroundColor", "BackgroundColor", "OverrideURL")) entry.append(XmlElement(name))
+        entry.append(leaf("Tags", cleanTags(draft.tags.orEmpty()).joinToString(";")))
+        entry.append(newTimes(now, usageCount = 1))
         // Fields are written sorted by key, the order KeePass 2 writes these keys in.
         val strings = STANDARD.map { Triple(it, wanted.getValue(it), writtenProtected(copy, false, it)) } +
             otpChanges(emptyMap(), draft.otp).mapNotNull { (key, value) -> value?.let { Triple(key, it, key == OtpKey.SECRET_BASE32) } }
@@ -169,21 +172,13 @@ object EntryEdits {
         autoType.append(leaf("DataTransferObfuscation", "0"))
         entry.append(autoType)
         entry.append(XmlElement("History"))
-        // A group's entries go after its own fields and before its child groups.
-        val lastEntry = group.children.indexOfLast { it is XmlElement && it.name == "Entry" }
-        val firstGroup = group.children.indexOfFirst { it is XmlElement && it.name == "Group" }
-        val at = when {
-            lastEntry >= 0 -> lastEntry + 1
-            firstGroup >= 0 -> firstGroup
-            else -> group.children.size
-        }
-        group.insert(at, entry)
+        appendEntry(group, entry)
         val id = DocumentIds.entries(copy).entries.first { it.value === entry }.key
         return Added(copy, id)
     }
 
     /**
-     * Returns the groups a new entry can go into, depth first: the top level first, never the
+     * Returns the groups an entry can go into, depth first: the top level first, never the
      * recycle bin or a group inside it. Labels are paths below the top level ("Work / Email").
      */
     fun groups(document: VaultDocument): List<GroupChoice> {
@@ -194,7 +189,7 @@ object EntryEdits {
             if (inRecycleBin(document, element)) continue
             val path = generateSequence(element) { it.parent }.takeWhile { it !== root && it.name == "Group" }
                 .map { GroupView(it, document).name }.toList().asReversed()
-            out += GroupChoice(id, if (element === root) GroupView(root, document).name else path.joinToString(" / "), element === root)
+            out += GroupChoice(id, if (element === root) GroupView(root, document).name else path.joinToString(" / "), path.size)
         }
         return out
     }
@@ -212,26 +207,25 @@ object EntryEdits {
         else -> groupIcon
     }
 
-    // Removes characters XML 1.0 forbids from every field not in [kept].
+    // Removes characters XML 1.0 forbids from every field not in [kept]. The result holds the
+    // standard fields only.
     private fun sanitized(draft: EntryDraft, kept: Set<String>): EntryDraft {
-        fun clean(text: String): String {
-            if (XmlChars.allValid(text)) return text
-            val out = StringBuilder(text.length)
-            var i = 0
-            while (i < text.length) {
-                val cp = text.codePointAt(i)
-                if (XmlChars.isChar(cp)) out.appendCodePoint(cp)
-                i += Character.charCount(cp)
-            }
-            return out.toString()
-        }
-        fun field(key: String, text: String) = if (key in kept) text else clean(text)
+        fun field(key: String, text: String) = if (key in kept) text else withoutForbidden(text)
         val password = if ("Password" in kept) {
             draft.password
         } else {
-            draft.password.reveal().let { if (XmlChars.allValid(it)) draft.password else ProtectedText.of(clean(it)) }
+            draft.password.reveal().let { if (XmlChars.allValid(it)) draft.password else ProtectedText.of(withoutForbidden(it)) }
         }
         return EntryDraft(field("Title", draft.title), field("UserName", draft.userName), password, field("URL", draft.url), field("Notes", draft.notes))
+    }
+
+    private fun tagsOf(document: VaultDocument, entry: XmlElement) = EntryTags.sorted(EntryView(entry, document).tags)
+
+    private fun cleanTags(tags: List<String>) = EntryTags.sorted(tags.flatMap(EntryTags::clean))
+
+    private fun setTags(document: VaultDocument, entry: XmlElement, tags: List<String>) {
+        val element = entry.child("Tags") ?: XmlElement("Tags").also { insertBefore(entry, it, "PreviousParentGroup", "Times") }
+        write(document, element, FieldText.Plain(tags.joinToString(";")), protect = false)
     }
 
     private fun wanted(draft: EntryDraft): Map<String, FieldText> = mapOf(
@@ -245,7 +239,7 @@ object EntryEdits {
     // A repeated key takes its last value.
     private fun current(document: VaultDocument, entry: XmlElement): Map<String, FieldText> {
         val out = HashMap<String, FieldText>()
-        for (field in org.onekash.kashpass.vault.doc.EntryView(entry, document).fields()) out[field.key] = field.value
+        for (field in EntryView(entry, document).fields()) out[field.key] = field.value
         return out
     }
 
@@ -370,20 +364,4 @@ object EntryEdits {
             element.setText(reveal(value))
         }
     }
-
-    private fun touch(entry: XmlElement, now: Instant) {
-        val times = entry.child("Times") ?: XmlElement("Times").also { entry.append(it) }
-        val time = KdbxTime.format(now)
-        setLeaf(times, "LastModificationTime", time)
-        setLeaf(times, "LastAccessTime", time)
-        val count = times.child("UsageCount")?.text()?.trim()?.toULongOrNull() ?: 0UL
-        setLeaf(times, "UsageCount", (count + 1UL).toString())
-    }
-
-    private fun setLeaf(parent: XmlElement, name: String, value: String) {
-        val element = parent.child(name) ?: XmlElement(name).also { parent.append(it) }
-        element.setText(value)
-    }
-
-    private fun leaf(name: String, value: String) = XmlElement(name).apply { if (value.isNotEmpty()) append(XmlText(value)) }
 }

@@ -1,13 +1,15 @@
 ## [1.2.0]
 
-- Added: one-time codes (TOTP), hidden until you tap the eye
-- Added: set up a code by scanning a QR code, choosing an image or typing the key
-- Added: the camera permission, asked for only when you scan
-- Added: generate a password from words, choose the characters or leave out look-alikes
-- Added: the generator remembers your options
-- Added: Copy and Undo after generating a password
-- Fixed: a reload that fails keeps your edits
-- Changed: a new entry starts with an empty password; tap the icon in the field to generate one
+- Added: one-time codes (TOTP), set up from a QR code, an image or a typed key
+- Added: the camera permission, asked for only when you scan a QR code
+- Added: passwords made from words, more generator options, Copy and Undo
+- Added: a menu in the title with your groups, One-time codes and Expired
+- Added: tags, new groups and moving entries between groups
+- Added: an entry's previous passwords
+- Changed: search and Add are at the bottom, and the editor has larger Cancel and Save buttons
+- Changed: a new entry needs a title and starts with an empty password
+- Changed: your search, group and open entry stay after a save or reload
+- Fixed: a failed reload keeps your edits
 
 ## [1.1.0]
 

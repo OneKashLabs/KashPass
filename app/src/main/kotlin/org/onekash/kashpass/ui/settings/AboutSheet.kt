@@ -50,7 +50,7 @@ data class AppVersion(val name: String) {
 
 /**
  * Shows About KashPass as a full-height sheet over Settings: Kash, the app name and what it is,
- * rows that open the source code, the issue tracker and the sponsor page, and a footer with the
+ * rows that open the source code, the issue tracker and the donate page, and a footer with the
  * version. The rows rise in unless [rowsPlayed]; [onRowsPlayed] runs as they start. [onOpenLink]
  * returns false when no app opens the link; a line then says so.
  */

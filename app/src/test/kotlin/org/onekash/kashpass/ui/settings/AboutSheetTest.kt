@@ -60,7 +60,7 @@ class AboutSheetTest {
             listOf(
                 "https://github.com/OneKashLabs/KashPass",
                 "https://github.com/OneKashLabs/KashPass/issues",
-                "https://github.com/sponsors/one-kash",
+                "https://onekash.org/donate/",
             ),
             opened,
         )

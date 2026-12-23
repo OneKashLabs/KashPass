@@ -1,7 +1,6 @@
 package org.onekash.kashpass.ui.edit
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.input.TextFieldState
@@ -36,13 +36,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -54,11 +51,11 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.onekash.kashpass.R
+import org.onekash.kashpass.ui.components.ExpandIcon
 import org.onekash.kashpass.ui.input.NoPersonalizedLearning
 import org.onekash.kashpass.ui.input.noAutofill
 import org.onekash.kashpass.vault.generate.CharacterSet
@@ -160,28 +157,25 @@ private fun Line(text: String, error: Boolean) =
 @Composable
 private fun OptionsRow(state: GeneratorState, enabled: Boolean, onToggle: () -> Unit) {
     val focus = LocalFocusManager.current
-    val openness = stringResource(if (state.open) R.string.editor_options_open else R.string.editor_options_closed)
-    // Down when closed, up when open. The icon is mirrored in right-to-left layouts, so it turns
-    // the other way there.
-    val down = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -90f else 90f
-    val turn by animateFloatAsState(if (state.open) -down else down, tween(200), label = "chevron")
+    val openness = stringResource(if (state.open) R.string.row_open else R.string.row_closed)
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = EDITOR_ROW_HEIGHT)
             // The keyboard would cover the options.
             .clickable(enabled = enabled, role = Role.Button) {
                 focus.clearFocus()
                 onToggle()
             }
-            .semantics { stateDescription = openness },
+            .semantics { stateDescription = openness }
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.editor_generate), style = MaterialTheme.typography.titleSmall)
             Text(summary(state.options), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, modifier = Modifier.rotate(turn))
+        ExpandIcon(state.open)
     }
 }
 

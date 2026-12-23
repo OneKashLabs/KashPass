@@ -73,6 +73,13 @@ class KeePass2XmlExportDiffTest {
         Case("delete A to the bin, then delete A again", { t -> t.a?.let { listOf(CompanionOp.Delete(it), CompanionOp.Delete(it)) } }),
         Case("delete the entry already in the bin", { t -> t.binEntry?.let { listOf(CompanionOp.Delete(it)) } }),
         Case(
+            "set tags",
+            { t -> t.a?.let { listOf(CompanionOp.SetTags(it, "travel, bank;travel")) } },
+            precondition = { t -> if (historyOf(t, t.a!!) + 1 > maxItems(t) && maxItems(t) >= 0) "the target's history reaches the limit" else null },
+        ),
+        Case("move to the top level, then into a group", { t -> if (t.a != null && t.addGroup != null) listOf(CompanionOp.Move(t.a, null), CompanionOp.Move(t.a, t.addGroup)) else null }),
+        Case("move to a new group", { t -> t.a?.let { listOf(CompanionOp.AddGroup(CompanionOp.ADDED_GROUP, "Made by KashPass"), CompanionOp.Move(it, CompanionOp.ADDED_GROUP)) } }),
+        Case(
             "set a one-time code",
             { t -> t.a?.let { listOf(CompanionOp.SetOtp(it, "otpauth://totp/?secret=JBSWY3DPEHPK3PXP&digits=8&period=60&algorithm=sha256")) } },
             precondition = { t -> if (historyOf(t, t.a!!) + 1 > maxItems(t) && maxItems(t) >= 0) "the target's history reaches the limit" else null },

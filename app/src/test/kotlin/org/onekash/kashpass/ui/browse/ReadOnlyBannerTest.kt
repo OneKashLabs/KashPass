@@ -13,7 +13,7 @@ import org.onekash.kashpass.ui.theme.KashPassTheme
 import org.onekash.kashpass.vault.backup.BackupInfo
 import org.onekash.kashpass.vault.backup.BackupKind
 import org.onekash.kashpass.vault.doc.ReadOnlyReason
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
@@ -38,14 +38,14 @@ class ReadOnlyBannerTest {
         KashPassTheme {
             BrowseScreen(
                 state = BrowseUiState(
-                    chips = listOf(Chip.All), selectedChip = Chip.All, query = "", searching = false, letterHeaders = true, groupInRows = true,
+                    menu = emptyList(), selectedView = VaultView.All, query = "", searching = false, letterHeaders = true, groupInRows = true,
                     rows = emptyList(), vaultEmpty = true, weakKdf = null, openEntry = null, revealed = emptySet(),
                     readOnly = reason?.let { ReadOnlyBanner(it, backup.takeIf { withBackup }) },
                     olderThan = olderThan,
                     working = working,
                     now = now,
                 ),
-                onQueryChange = {}, onSelectChip = {}, onOpenEntry = {}, onCloseEntry = {}, onToggleReveal = {}, onCopy = { CopyOutcome.COPIED },
+                onQueryChange = {}, onSelectView = {}, onOpenEntry = {}, onCloseEntry = {}, onToggleReveal = {}, onCopy = { CopyOutcome.COPIED },
                 onDismissWeakWarning = {}, onOpenSettings = {}, onSubmitSearch = {}, onSearchFocused = {},
                 onSaveAsNewFile = { saves++ },
                 saveAsNewReplaces = replaces,

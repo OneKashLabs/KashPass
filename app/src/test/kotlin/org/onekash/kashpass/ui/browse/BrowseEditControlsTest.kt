@@ -64,7 +64,7 @@ class BrowseEditControlsTest {
                     BrowseScreen(
                         state = it,
                         onQueryChange = vm::setQuery,
-                        onSelectChip = vm::selectChip,
+                        onSelectView = vm::selectView,
                         onOpenEntry = vm::openEntry,
                         onCloseEntry = vm::closeEntry,
                         onToggleReveal = vm::toggleReveal,

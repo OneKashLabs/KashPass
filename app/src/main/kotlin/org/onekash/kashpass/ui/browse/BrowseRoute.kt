@@ -53,6 +53,7 @@ fun BrowseRoute(
     saveAsNewReplaces: () -> String? = { null },
     /** Entry ids whose one-time code a save just set up; each opens its sheet with a banner. */
     codeSetUp: Flow<String> = emptyFlow(),
+    listPosition: ListPosition = rememberListPosition(),
 ) {
     val vm = viewModel { BrowseViewModel(sessions, opener, saves, copyToClipboard = copyToClipboard, biometric = biometric) }
     LaunchedEffect(vm, codeSetUp) { codeSetUp.collect(vm::showCodeSetUp) }
@@ -76,7 +77,7 @@ fun BrowseRoute(
     BrowseScreen(
         state = current,
         onQueryChange = vm::setQuery,
-        onSelectChip = vm::selectChip,
+        onSelectView = vm::selectView,
         onOpenEntry = vm::openEntry,
         onCloseEntry = vm::closeEntry,
         onToggleReveal = vm::toggleReveal,
@@ -115,7 +116,11 @@ fun BrowseRoute(
         onOfferShown = vm::offerShown,
         onCopyCode = vm::copyCode,
         onDismissCodeSetUp = vm::dismissCodeSetUp,
+        onTogglePrevious = vm::togglePrevious,
+        onTogglePreviousReveal = vm::togglePreviousReveal,
+        onCopyPrevious = vm::copyPrevious,
         // Read when an entry opens; the setting rarely changes while a sheet is open.
         manualTime = remember(current.openEntry?.id) { AutomaticTime.isOff(context) },
+        listPosition = listPosition,
     )
 }

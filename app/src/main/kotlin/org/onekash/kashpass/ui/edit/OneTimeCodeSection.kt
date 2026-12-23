@@ -2,9 +2,12 @@ package org.onekash.kashpass.ui.edit
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
@@ -32,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -70,7 +74,7 @@ class OtpSectionActions(
  * or "Removed when you save." with Undo after switching off an entry with a code or key
  * fields. On, an entry
  * with a code shows its settings with Replace; otherwise a full-width Scan QR code button, then
- * Choose image and Enter key side by side. The key field is a secure field with no keyboard
+ * Choose image and Enter key ([EqualButtons]). The key field is a secure field with no keyboard
  * learning, autocorrect or autofill; under it the key's settings or what is wrong with it, and
  * what a link is for. No code is shown before Save, so the key is saved before the user confirms
  * a code on the site and is never lost. [EntryEditorTest] covers the texts and buttons.
@@ -81,8 +85,10 @@ fun OneTimeCodeSection(otp: OtpEditorState, key: TextFieldState, enabled: Boolea
         Row(
             Modifier
                 .fillMaxWidth()
+                .heightIn(min = EDITOR_ROW_HEIGHT)
                 .toggleable(value = otp.switchOn, enabled = enabled, role = Role.Switch, onValueChange = actions.onSwitch)
-                .semantics { heading() },
+                .semantics { heading() }
+                .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(stringResource(R.string.otp_section), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -104,13 +110,13 @@ fun OneTimeCodeSection(otp: OtpEditorState, key: TextFieldState, enabled: Boolea
                     ButtonIcon(R.drawable.ic_qr_code_scanner, OTP_SCAN_ICON_TAG)
                     Text(stringResource(R.string.otp_scan))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = actions.onChooseImage, enabled = enabled, modifier = Modifier.weight(1f)) {
+                EqualButtons {
+                    OutlinedButton(onClick = actions.onChooseImage, enabled = enabled, contentPadding = ButtonDefaults.ButtonWithIconContentPadding) {
                         ButtonIcon(R.drawable.ic_image, OTP_IMAGE_ICON_TAG)
                         Text(stringResource(R.string.otp_choose_image), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!otp.keyOpen) {
-                        OutlinedButton(onClick = actions.onEnterKey, enabled = enabled, modifier = Modifier.weight(1f)) {
+                        OutlinedButton(onClick = actions.onEnterKey, enabled = enabled, contentPadding = ButtonDefaults.ButtonWithIconContentPadding) {
                             ButtonIcon(R.drawable.ic_key, OTP_KEY_ICON_TAG)
                             Text(stringResource(R.string.otp_enter_key), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -127,6 +133,26 @@ fun OneTimeCodeSection(otp: OtpEditorState, key: TextFieldState, enabled: Boolea
 const val OTP_SCAN_ICON_TAG = "otp_scan_icon"
 const val OTP_IMAGE_ICON_TAG = "otp_image_icon"
 const val OTP_KEY_ICON_TAG = "otp_key_icon"
+
+/**
+ * Lays out [buttons] at one width: side by side when the widest fits its share of the row whole,
+ * else one above the other across the row.
+ */
+@Composable
+private fun EqualButtons(buttons: @Composable () -> Unit) = Layout(buttons, Modifier.fillMaxWidth()) { measurables, constraints ->
+    val gap = 8.dp.roundToPx()
+    val share = (constraints.maxWidth - gap * (measurables.size - 1)) / measurables.size
+    val row = measurables.all { it.maxIntrinsicWidth(constraints.maxHeight) <= share }
+    val width = if (row) share else constraints.maxWidth
+    val placed = measurables.map { it.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = 0)) }
+    layout(constraints.maxWidth, if (row) placed.maxOf { it.height } else placed.sumOf { it.height }) {
+        var at = 0
+        for (button in placed) {
+            if (row) button.placeRelative(at, 0) else button.placeRelative(0, at)
+            at += if (row) width + gap else button.height
+        }
+    }
+}
 
 // The button's text names it, so the icon is not read.
 @Composable
@@ -179,7 +205,7 @@ private fun KeyInput(otp: OtpEditorState, key: TextFieldState, enabled: Boolean,
 @Composable
 private fun Settings(otp: OtpEditorState, enabled: Boolean, actions: OtpSectionActions) {
     Text(stringResource(R.string.otp_digits), style = MaterialTheme.typography.labelLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (d in OtpInput.DIGITS) {
             FilterChip(selected = otp.digits == d, onClick = { actions.onDigits(d) }, label = { Text(d.toString()) }, enabled = enabled)
         }
@@ -196,7 +222,7 @@ private fun Settings(otp: OtpEditorState, enabled: Boolean, actions: OtpSectionA
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
     )
     Text(stringResource(R.string.otp_algorithm), style = MaterialTheme.typography.labelLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (a in OtpAlgorithm.entries) {
             FilterChip(selected = otp.algorithm == a, onClick = { actions.onAlgorithm(a) }, label = { Text(algorithmLabel(a)) }, enabled = enabled)
         }

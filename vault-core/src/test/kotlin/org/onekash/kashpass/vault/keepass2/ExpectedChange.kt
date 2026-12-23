@@ -34,6 +34,9 @@ internal class ExpectedChange(private val key: ByteArray, private val now: Insta
                 is CompanionOp.Delete -> delete(xml, op.entry, kdbx41)
                 is CompanionOp.DeleteCustomData -> error("KashPass offers no custom data editing")
                 is CompanionOp.SetOtp -> setOtp(xml, op)
+                is CompanionOp.SetTags -> entryDialog(xml, op.entry) { it.child("Tags")!!.setText(hash(tagText(op.tags))) }
+                is CompanionOp.AddGroup -> addGroup(xml, op)
+                is CompanionOp.Move -> move(xml, op, kdbx41)
                 is CompanionOp.RemoveOtp -> entryDialog(xml, op.entry) { entry -> OTP_FIELDS.forEach { removeString(entry, it) }; removeOlderOtp(entry) }
             }
             renumberPool(xml)
@@ -134,7 +137,7 @@ internal class ExpectedChange(private val key: ByteArray, private val now: Insta
         entry.append(leaf("ForegroundColor", ""))
         entry.append(leaf("BackgroundColor", ""))
         entry.append(leaf("OverrideURL", hash("")))
-        entry.append(leaf("Tags", hash("")))
+        entry.append(leaf("Tags", hash(tagText(op.tags))))
         entry.append(newTimes(usage = 1))
         val userName = xml.meta().child("DefaultUserName")!!.text().trim()
         for ((k, v) in listOf("Notes" to hash(op.notes), "Password" to hash(op.password), "Title" to hash(op.title), "URL" to hash(op.url), "UserName" to userName)) {
@@ -175,6 +178,41 @@ internal class ExpectedChange(private val key: ByteArray, private val now: Insta
             t.child("LastAccessTime")!!.setText(time)
             bump(t)
         }
+    }
+
+    // KeePass 2's tags box as it is saved: split, trimmed, no duplicates, sorted. The parity tests
+    // use tags that sort the same with and without case and numbers.
+    private fun tagText(text: String) = text.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted().joinToString(";")
+
+    // KeePass 2's Add Group on the top level, its dialog closed with OK: a folder icon, every time
+    // now, one use, inherited settings; the top level expanded.
+    private fun addGroup(xml: KeePassXml, op: CompanionOp.AddGroup) {
+        val group = XmlElement("Group")
+        group.append(leaf("UUID", op.uuid))
+        group.append(leaf("Name", hash(op.name)))
+        group.append(leaf("Notes", hash("")))
+        group.append(leaf("IconID", "48"))
+        group.append(newTimes(usage = 1))
+        group.append(leaf("IsExpanded", "True"))
+        group.append(leaf("DefaultAutoTypeSequence", hash("")))
+        group.append(leaf("EnableAutoType", "Null"))
+        group.append(leaf("EnableSearching", "Null"))
+        group.append(leaf("LastTopVisibleEntry", KeePassXml.ZERO_UUID))
+        xml.rootGroup().append(group)
+        xml.rootGroup().child("IsExpanded")!!.setText("True")
+    }
+
+    // KeePass 2's move of an entry to another group: only its place, LocationChanged and, in a 4.1
+    // save, PreviousParentGroup change.
+    private fun move(xml: KeePassXml, op: CompanionOp.Move, kdbx41: Boolean) {
+        val entry = xml.entries()[op.entry] ?: error("no entry ${op.entry}")
+        val group = op.group?.let { xml.groups()[it] ?: error("no group $it") } ?: xml.rootGroup()
+        val parent = entry.parent!!
+        if (parent === group) return
+        parent.remove(entry)
+        insertEntry(group, entry)
+        entry.child("Times")!!.child("LocationChanged")!!.setText(time)
+        if (kdbx41) setPreviousParent(entry, KeePassXml.uuid(parent))
     }
 
     private fun newBin(xml: KeePassXml): XmlElement {

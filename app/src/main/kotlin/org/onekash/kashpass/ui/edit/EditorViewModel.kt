@@ -31,7 +31,11 @@ import org.onekash.kashpass.vault.doc.VaultDocument
 import org.onekash.kashpass.vault.edit.EditResult
 import org.onekash.kashpass.vault.edit.EntryDraft
 import org.onekash.kashpass.vault.edit.EntryEdits
+import org.onekash.kashpass.vault.edit.EntryGroups
+import org.onekash.kashpass.vault.edit.EntryTags
 import org.onekash.kashpass.vault.edit.GroupChoice
+import org.onekash.kashpass.vault.edit.Place
+import org.onekash.kashpass.vault.edit.named
 import org.onekash.kashpass.vault.generate.GeneratorOptions
 import org.onekash.kashpass.vault.generate.GeneratorOptionsStore
 import org.onekash.kashpass.vault.generate.PasswordGenerator
@@ -49,7 +53,7 @@ data class EditorUiState(
     val userName: String,
     val url: String,
     val notes: String,
-    /** The group a new entry goes into (null: the top level); unused when editing. */
+    /** The group the entry goes into (null: the top level), unless [newGroup] is set. */
     val groupId: String?,
     val groups: List<GroupChoice>,
     val saving: Boolean = false,
@@ -57,12 +61,47 @@ data class EditorUiState(
     val problem: SaveResult? = null,
     /** Standard fields stored protected; the editor shows them without keyboard learning. */
     val protectedKeys: Set<String> = emptySet(),
-    /** True after a close with unsaved changes; the close button reads "Discard?" until tapped. */
+    /** True after a close with unsaved changes; "Discard?" shows in Cancel's place until tapped. */
     val discardConfirm: Boolean = false,
     val otp: OtpEditorState = OtpEditorState(),
     val generator: GeneratorState = GeneratorState(),
+    /** True when the entry is in the recycle bin: no group shows, and a save leaves it there. */
+    val inRecycleBin: Boolean = false,
+    /** The name of the group Save creates for the entry, or null. */
+    val newGroup: String? = null,
+    /** The text of the open "New group name" field, or null while it is closed. */
+    val groupName: String? = null,
+    val tags: TagEditorState = TagEditorState(),
+    /**
+     * True when the entry being edited had a blank title as the editor opened; Save then doesn't
+     * ask for one. False for a new entry.
+     */
+    val openedUntitled: Boolean = false,
 ) {
     val adding: Boolean get() = entryId == null
+
+    /** True when Save waits for a title: it is blank, in a new entry or one that had a title. */
+    val needsTitle: Boolean get() = title.isBlank() && !openedUntitled
+
+    /** True while Save is disabled: no title, or a one-time code key or period it can't write. */
+    val blocksSave: Boolean get() = needsTitle || otp.blocksSave
+
+    /** The group that has the typed [groupName] already, or null. */
+    val groupNamed: GroupChoice? get() = groupName?.let(groups::named)
+
+    /**
+     * Returns the state with the typed group name taken and its field closed: a group that has
+     * the name is chosen, another name becomes [newGroup], and a name with nothing in it leaves
+     * the choice as it was.
+     */
+    internal fun withGroupName(): EditorUiState {
+        val name = groupName?.let(EntryGroups::cleanName) ?: return copy(groupName = null)
+        val existing = groupNamed ?: return copy(groupName = null, newGroup = name)
+        return copy(groupName = null, newGroup = null, groupId = existing.id)
+    }
+
+    /** Returns the state Save saves: what is typed in an open group or tag field is taken. */
+    internal fun confirmed(): EditorUiState = withGroupName().copy(tags = tags.commit())
 
     override fun toString() = "EditorUiState(adding=$adding, saving=$saving)"
 }
@@ -155,7 +194,21 @@ fun resolveEditorDismiss(saving: Boolean, hasChanges: Boolean, confirmShowing: B
 }
 
 /** A short message for the screen behind the editor. */
-enum class EditorNotice { UPDATED, ENTRY_GONE, CHECK_FAILED, TIMED_OUT, SLOW, SAVED }
+enum class EditorNotice { UPDATED, ENTRY_GONE, CHECK_FAILED, TIMED_OUT, SLOW }
+
+/** What Save did, for the browser to show once the editor has closed. */
+sealed interface SaveNotice {
+    data object Saved : SaveNotice
+
+    /**
+     * Saved, with the entry moved or put in a new group: [group] is the group's label, null for
+     * the top level.
+     */
+    data class SavedIn(val group: String?) : SaveNotice
+
+    /** Not saved: the vault has no such entry. */
+    data object EntryGone : SaveNotice
+}
 
 /**
  * Edits and adds entries for the unlocked session. Lives in the activity's view model store, so a
@@ -177,8 +230,20 @@ class EditorViewModel(
 
     val state: StateFlow<EditorUiState?> = mutable.asStateFlow()
 
-    /** Messages for the browser behind the editor. */
+    /** Messages from the checks before the editor opens, while the browser shows. */
     val messages: SharedFlow<EditorNotice> = notices.asSharedFlow()
+
+    private val saveNotices = Channel<SaveNotice>(Channel.CONFLATED)
+
+    /**
+     * What Save did, directly or through Retry on the save-problem sheet. Buffered until the
+     * browser collects it, since the editor covers the browser until it closes; a lock drops it.
+     */
+    val saved: Flow<SaveNotice> = saveNotices.receiveAsFlow()
+
+    // What [saved] reports when the save in progress succeeds. A lock closes the editor before
+    // that save's result reaches it, and [close] clears this, so the next unlock shows no notice.
+    private var pendingNotice: SaveNotice? = null
 
     /**
      * The password field. Never saved to instance state; cleared whenever the editor closes. Call
@@ -237,6 +302,7 @@ class EditorViewModel(
                 checking?.cancel()
                 retry = null
                 setUps.tryReceive()
+                saveNotices.tryReceive()
                 close()
             }
         }
@@ -251,7 +317,7 @@ class EditorViewModel(
         // A retry from the choices sheet that succeeds finishes this edit too.
         viewModelScope.launch {
             coordinator.results.collect { event ->
-                if (event.result is SaveResult.Saved && mutable.value?.problem != null) saved()
+                if (event.result is SaveResult.Saved && mutable.value?.problem != null) finishSave()
             }
         }
     }
@@ -285,26 +351,40 @@ class EditorViewModel(
                 EditCheck.Ready -> Unit
             }
             val document = sessions.current.value?.session?.opened?.document ?: return@launch
-            val draft = EntryEdits.draftOf(document, entryId)
-            if (draft == null) {
+            val opening = withContext(compute) { read(document, entryId) }
+            if (sessions.current.value?.session?.opened?.document !== document) return@launch
+            if (opening == null) {
                 notices.tryEmit(EditorNotice.ENTRY_GONE)
                 return@launch
             }
-            password.setTextAndPlaceCursorAtEnd(draft.password.reveal())
-            val otp = EntryEdits.otpOf(document, entryId)
-            currentSpec = otp?.spec
-            open(
-                EditorUiState(
-                    entryId, draft.title, draft.userName, draft.url, draft.notes, null, emptyList(),
-                    protectedKeys = EntryEdits.protectedKeys(document, entryId),
-                    otp = OtpEditorState(
-                        current = otp?.spec?.let { OtpSummary(it.digits, it.period) },
-                        hasKeyFields = otp?.hasKeyFields == true,
-                        replaces = otp?.replaces.orEmpty(),
-                    ),
-                ),
-            )
+            password.setTextAndPlaceCursorAtEnd(opening.password.reveal())
+            currentSpec = opening.spec
+            open(opening.state)
         }
+    }
+
+    private class Opening(val state: EditorUiState, val password: ProtectedText, val spec: OtpSpec?)
+
+    // What the editor shows of [entryId], or null when [document] doesn't have it.
+    private fun read(document: VaultDocument, entryId: String): Opening? {
+        val draft = EntryEdits.draftOf(document, entryId) ?: return null
+        val otp = EntryEdits.otpOf(document, entryId)
+        val place = EntryGroups.placeOf(document, entryId)
+        val state = EditorUiState(
+            entryId, draft.title, draft.userName, draft.url, draft.notes,
+            groupId = (place as? Place.InGroup)?.id,
+            groups = EntryEdits.groups(document),
+            inRecycleBin = place == Place.InRecycleBin,
+            tags = TagEditorState(draft.tags.orEmpty(), EntryTags.of(document)),
+            protectedKeys = EntryEdits.protectedKeys(document, entryId),
+            openedUntitled = draft.title.isBlank(),
+            otp = OtpEditorState(
+                current = otp?.spec?.let { OtpSummary(it.digits, it.period) },
+                hasKeyFields = otp?.hasKeyFields == true,
+                replaces = otp?.replaces.orEmpty(),
+            ),
+        )
+        return Opening(state, draft.password, otp?.spec)
     }
 
     // The re-read before Edit or New entry; a tap while it runs is ignored.
@@ -344,11 +424,19 @@ class EditorViewModel(
                 EditCheck.Ready, EditCheck.EntryGone -> Unit
             }
             val document = sessions.current.value?.session?.opened?.document ?: return@launch
-            val groups = EntryEdits.groups(document)
-            val target = groupId?.takeIf { id -> groups.any { it.id == id } }
-            val draft = EntryEdits.newDraft(document, ProtectedText.of(""))
+            val state = withContext(compute) {
+                val groups = EntryEdits.groups(document)
+                EditorUiState(
+                    null, "", EntryEdits.newDraft(document, ProtectedText.of("")).userName, "", "",
+                    groupId = groupId?.takeIf { id -> groups.any { it.id == id && !it.isTopLevel } },
+                    groups = groups,
+                    protectedKeys = EntryEdits.protectedKeys(document, null),
+                    tags = TagEditorState(known = EntryTags.of(document)),
+                )
+            }
+            if (sessions.current.value?.session?.opened?.document !== document) return@launch
             password.clearText()
-            open(EditorUiState(null, "", draft.userName, "", "", target, groups, protectedKeys = EntryEdits.protectedKeys(document, null)))
+            open(state)
         }
     }
 
@@ -362,17 +450,34 @@ class EditorViewModel(
     }
 
     /**
-     * Returns true when a field differs from how the editor opened; the generator settings don't
-     * count.
+     * Returns true when a field differs from how the editor opened, with typed text in an open
+     * group or tag field taken as Save takes it. The generator settings and the order of the tags
+     * don't count.
      */
-    private fun hasChanges(s: EditorUiState): Boolean {
+    private fun hasChanges(state: EditorUiState): Boolean {
         val b = baseline ?: return false
-        if (s.title != b.title || s.userName != b.userName || s.url != b.url || s.notes != b.notes || s.groupId != b.groupId) return true
+        val s = state.confirmed()
+        if (s.title != b.title || s.userName != b.userName || s.url != b.url || s.notes != b.notes || s.groupId != b.groupId || s.newGroup != null) return true
+        if (s.tags.applied.toSet() != b.tags.applied.toSet()) return true
         if (s.otp.changes) return true
         return !baselinePassword.matches(password.text)
     }
 
-    /** Runs Close and Back: see [resolveEditorDismiss]. */
+    /**
+     * Runs Back: closes the open group or tag field and drops its text, else asks to close the
+     * editor ([requestClose]).
+     */
+    fun back() {
+        val s = mutable.value ?: return
+        when {
+            s.saving -> Unit
+            s.groupName != null -> cancelGroupName()
+            s.tags.input != null -> changeTags { cancel() }
+            else -> requestClose()
+        }
+    }
+
+    /** Runs Close: see [resolveEditorDismiss]. */
     fun requestClose() {
         val s = mutable.value ?: return
         when (resolveEditorDismiss(s.saving, hasChanges(s), s.discardConfirm)) {
@@ -386,7 +491,31 @@ class EditorViewModel(
     fun setUserName(value: String) = change { copy(userName = value) }
     fun setUrl(value: String) = change { copy(url = value) }
     fun setNotes(value: String) = change { copy(notes = value) }
-    fun selectGroup(id: String?) = change { copy(groupId = id) }
+    fun selectGroup(id: String?) = change { copy(groupId = id, newGroup = null) }
+
+    /**
+     * Opens the "New group name" field, with the name chosen before; text in the tag field is
+     * added first, so one of the two is open at a time.
+     */
+    fun openGroupName() = change { copy(groupName = newGroup.orEmpty(), tags = tags.commit()) }
+
+    /**
+     * Takes the name field's text while the field is open: a text field that leaves the screen
+     * sends its text once more.
+     */
+    fun typeGroupName(text: String) = change { if (groupName == null) this else copy(groupName = text) }
+
+    /** Takes the typed name ([EditorUiState.withGroupName]). */
+    fun confirmGroupName() = change { withGroupName() }
+
+    /** Closes the name field, with the group chosen before. */
+    fun cancelGroupName() = change { copy(groupName = null) }
+
+    /** Changes the tags; opening the tag field takes a typed group name first. */
+    fun changeTags(edit: TagEditorState.() -> TagEditorState) = change {
+        val next = copy(tags = tags.edit())
+        if (next.tags.input == null) next else next.withGroupName()
+    }
 
     // Counts editor openings and closes; a scan or image result from an earlier one is dropped.
     private var generation = 0L
@@ -670,52 +799,79 @@ class EditorViewModel(
     }
 
     /**
-     * Saves the entry. With no field changed it closes without saving; otherwise the change is
+     * Saves the entry. With nothing changed it closes without saving; otherwise the change is
      * saved at once and the editor closes after a verified save, or stays open with the reason.
-     * Does nothing while the one-time code section holds an invalid key or period.
+     * Text in an open group or tag field is taken first ([EditorUiState.confirmed]). Does nothing
+     * while [EditorUiState.blocksSave].
      */
     fun save() {
-        val s = mutable.value ?: return
-        if (s.saving || s.otp.blocksSave) return
+        val s = mutable.value?.confirmed() ?: return
+        if (s.saving || s.blocksSave) return
         val unlocked = sessions.current.value ?: return
         val document = unlocked.session.opened.document
         val otp = otpChange(s.otp) ?: return
         val chars = password.text.toString().toCharArray()
-        val draft = EntryDraft(s.title, s.userName, ProtectedText.of(chars), s.url, s.notes, otp)
-        change { copy(saving = true, problem = null) }
+        val draft = EntryDraft(s.title, s.userName, ProtectedText.of(chars), s.url, s.notes, otp, s.tags.applied)
+        change { s.copy(saving = true, problem = null) }
         pendingSetUp = null
         viewModelScope.launch {
-            // The edited document, and the entry it sets a one-time code on.
-            val edited: Pair<VaultDocument, String?>? = withContext(compute) {
-                if (s.entryId == null) {
-                    val added = EntryEdits.add(document, s.groupId, draft, now())
-                    added.document to added.entryId
-                } else {
-                    when (val result = EntryEdits.edit(document, s.entryId, draft, now())) {
-                        EditResult.Unchanged -> null
-                        EditResult.EntryNotFound -> {
-                            notices.tryEmit(EditorNotice.ENTRY_GONE)
-                            null
-                        }
-                        is EditResult.Changed -> result.document to s.entryId
-                    }
+            val edited = when (val outcome = withContext(compute) { applyTo(document, s, draft) }) {
+                Outcome.Unchanged -> return@launch close()
+                Outcome.EntryGone -> {
+                    saveNotices.trySend(SaveNotice.EntryGone)
+                    return@launch close()
                 }
+                is Outcome.Edited -> outcome
             }
-            if (edited == null) return@launch close()
             val current = currentSpec
-            if (otp is OtpChange.Set && (current == null || !otp.setup.spec().sameAs(current))) pendingSetUp = edited.second
-            val result = coordinator.save(edited.first, basedOn = unlocked).await()
+            if (otp is OtpChange.Set && (current == null || !otp.setup.spec().sameAs(current))) pendingSetUp = edited.entryId
+            pendingNotice = edited.notice
+            val result = coordinator.save(edited.document, basedOn = unlocked).await()
             when (result) {
                 null -> close()
-                is SaveResult.Saved -> saved()
+                is SaveResult.Saved -> finishSave()
                 else -> change { copy(saving = false, problem = result) }
             }
         }
     }
 
+    private sealed interface Outcome {
+        data object Unchanged : Outcome
+        data object EntryGone : Outcome
+        class Edited(val document: VaultDocument, val entryId: String, val notice: SaveNotice) : Outcome
+    }
+
+    // Applies [s] to [document] in one version: the fields, then the new group, then the move, so
+    // the history item an edit adds holds the entry as it was. An entry in the recycle bin stays
+    // there.
+    private fun applyTo(document: VaultDocument, s: EditorUiState, draft: EntryDraft): Outcome {
+        val at = now()
+        val entryId = s.entryId
+        fun withGroup(base: VaultDocument) = s.newGroup?.let { EntryGroups.add(base, it, at) }
+        val savedIn = SaveNotice.SavedIn(s.newGroup ?: s.groups.firstOrNull { it.id == s.groupId }?.label)
+        if (entryId == null) {
+            val group = withGroup(document)
+            val added = EntryEdits.add(group?.document ?: document, group?.groupId ?: s.groupId, draft, at)
+            return Outcome.Edited(added.document, added.entryId, if (group == null) SaveNotice.Saved else savedIn)
+        }
+        val edited = when (val result = EntryEdits.edit(document, entryId, draft, at)) {
+            EditResult.Unchanged -> document
+            EditResult.EntryNotFound -> return Outcome.EntryGone
+            is EditResult.Changed -> result.document
+        }
+        if (s.inRecycleBin) return if (edited === document) Outcome.Unchanged else Outcome.Edited(edited, entryId, SaveNotice.Saved)
+        val group = withGroup(edited)
+        val moved = EntryGroups.move(group?.document ?: edited, entryId, group?.groupId ?: s.groupId, at)
+        return when {
+            moved.document !== edited -> Outcome.Edited(moved.document, moved.entryId, savedIn)
+            edited !== document -> Outcome.Edited(edited, entryId, SaveNotice.Saved)
+            else -> Outcome.Unchanged
+        }
+    }
+
     // A verified save: the notice, the set-up report for the browser, then close.
-    private fun saved() {
-        notices.tryEmit(EditorNotice.SAVED)
+    private fun finishSave() {
+        pendingNotice?.let { saveNotices.trySend(it) }
         pendingSetUp?.let { setUps.trySend(it) }
         close()
     }
@@ -736,6 +892,7 @@ class EditorViewModel(
         generation++
         mutable.value = null
         pendingSetUp = null
+        pendingNotice = null
         currentSpec = null
         password.clearText()
         clearOtpKey()

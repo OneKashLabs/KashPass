@@ -14,7 +14,7 @@ import org.onekash.kashpass.vault.edit.EditResult
 import org.onekash.kashpass.vault.edit.EntryDelete
 import org.onekash.kashpass.vault.edit.EntryDraft
 import org.onekash.kashpass.vault.edit.EntryEdits
-import org.onekash.kashpass.vault.index.Chip
+import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.open.OpenResult
 import org.onekash.kashpass.vault.open.VaultOpener
 import org.onekash.kashpass.vault.open.VaultSession
@@ -57,7 +57,7 @@ object InteropRoundTrip {
         val opener = VaultOpener.create(storage, state, Dispatchers.IO)
         val saver = SafeSaver(storage, FakeBackupStore(), FakeSaveMarkerStore(), state, Dispatchers.IO, CoroutineScope(SupervisorJob() + Dispatchers.IO), Duration.ofSeconds(30))
         var session = (opener.open(loc, password.toCharArray(), keyFile = keyFile()) as OpenResult.Unlocked).session
-        val rows = session.index.rows(Chip.All, "")
+        val rows = session.index.rows(VaultView.All, "")
         val edited = rows.first()
         val deleted = rows.last()
         val historyBefore = history(session, edited.id)
@@ -75,23 +75,23 @@ object InteropRoundTrip {
         save(removal.document)
 
         val reopened = (opener.open(loc, password.toCharArray(), keyFile = keyFile()) as OpenResult.Unlocked).session
-        val titles = reopened.index.rows(Chip.All, "").map { it.title }
+        val titles = reopened.index.rows(VaultView.All, "").map { it.title }
         assertTrue("Edited by KashPass" in titles, "$name: $titles")
         assertTrue("Added by KashPass" in titles)
         assertTrue(deleted.title !in titles)
         assertEquals(historyBefore + 1, history(reopened, edited.id))
         assertEquals("new-password", EntryEdits.draftOf(reopened.opened.document, edited.id)!!.password.reveal())
         assertEquals(org.onekash.kashpass.vault.edit.DeleteKind.TO_RECYCLE_BIN, removal.kind, "every fixture has the bin on")
-        assertTrue(reopened.index.rows(Chip.RecycleBin, "").any { it.title == deleted.title })
+        assertTrue(reopened.index.rows(VaultView.RecycleBin, "").any { it.title == deleted.title })
         assertEquals(Saveability.Saveable, reopened.saveability)
 
         // Then delete it again from the bin: permanent, with a DeletedObject record.
-        val inBin = session.index.rows(Chip.RecycleBin, "").first { it.title == deleted.title }
+        val inBin = session.index.rows(VaultView.RecycleBin, "").first { it.title == deleted.title }
         val permanent = EntryDelete.delete(session.opened.document, inBin.id, now)!!
         assertEquals(org.onekash.kashpass.vault.edit.DeleteKind.PERMANENT, permanent.kind)
         save(permanent.document)
         val finalDoc = (opener.open(loc, password.toCharArray(), keyFile = keyFile()) as OpenResult.Unlocked).session
-        assertTrue(finalDoc.index.rows(Chip.RecycleBin, "").none { it.title == deleted.title })
+        assertTrue(finalDoc.index.rows(VaultView.RecycleBin, "").none { it.title == deleted.title })
         assertEquals(1, finalDoc.opened.document.xml.root.child("Root")!!.child("DeletedObjects")!!.children("DeletedObject").size)
 
         val savedBytes = storage.bytes(loc)!!
