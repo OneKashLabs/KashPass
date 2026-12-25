@@ -1,3 +1,17 @@
+## [1.3.0]
+
+- Added: keep up to three vaults and switch between them
+- Added: swipe a vault to remove it and its backups. The vault file stays
+- Added: open and copy text attachments
+- Added: on Android 14 and later, KashPass hides its screens from automation apps not declared as
+  accessibility tools
+- Changed: Copies to keep applies to each vault
+- Fixed: in split screen, KashPass locks one minute after you switch to the other app
+- Fixed: a typed vault password is cleared when KashPass locks
+- Fixed: KashPass says when the fingerprint prompt didn't open or a copy wasn't saved
+- Fixed: one-time codes show in the right order in right-to-left languages
+- Fixed: KashPass reads more QR code images
+
 ## [1.2.0]
 
 - Added: one-time codes (TOTP), set up from a QR code, an image or a typed key

@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,11 +50,13 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -69,13 +72,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.onekash.kashpass.R
 import org.onekash.kashpass.ui.components.KASH_TAG
 import org.onekash.kashpass.ui.components.KashWaveEntrance
+import org.onekash.kashpass.ui.components.VaultSheet
+import org.onekash.kashpass.ui.components.VaultSheetState
+import org.onekash.kashpass.ui.components.VaultSheetViewModel
 import org.onekash.kashpass.ui.components.rememberHeroMotionEnabled
 import org.onekash.kashpass.ui.input.NoPersonalizedLearning
 import org.onekash.kashpass.ui.input.noAutofill
 import org.onekash.kashpass.session.LostChange
+import org.onekash.kashpass.session.LostSave
 import org.onekash.kashpass.session.TurnOffReason
 import java.time.Instant
 import java.time.ZoneId
@@ -91,6 +99,10 @@ import org.onekash.kashpass.vault.storage.maxVaultBytes
 
 private val VeilText = Color.White
 private val VeilMuted = Color.White.copy(alpha = 0.62f)
+
+// The theme's link colour is too dark to read on the veil.
+@Composable
+private fun veilLink() = ButtonDefaults.textButtonColors(contentColor = VeilText, disabledContentColor = VeilMuted)
 // 0.56 keeps the 11 sp footnote above 4.5:1 contrast on the navy ground.
 private val VeilFaint = Color.White.copy(alpha = 0.56f)
 
@@ -124,7 +136,7 @@ fun LockScreen(
     onOpenLastCopy: () -> Unit = {},
     onCancelBackup: () -> Unit = {},
     finishingSave: Boolean = false,
-    lostChange: LostChange? = null,
+    lostChange: LostSave? = null,
     onBiometric: () -> Unit = {},
     onUsePassword: () -> Unit = {},
     /** Android's label for the biometric button, or KashPass's own ("Unlock with fingerprint"). */
@@ -136,6 +148,10 @@ fun LockScreen(
     onOpenOffered: () -> Unit = {},
     onCancelIncoming: () -> Unit = {},
     onCancelUnlock: () -> Unit = {},
+    /** The sheet of listed vaults; the vault's name opens it when there are two or more. */
+    vaultSheet: VaultSheetViewModel? = null,
+    onSwitchVault: (String) -> Unit = {},
+    onSheetShown: (Boolean) -> Unit = {},
     /** Whether Kash has waved on first run already; read once, when first run appears. */
     wavePlayed: Boolean = false,
     onWavePlayed: () -> Unit = {},
@@ -145,6 +161,7 @@ fun LockScreen(
         !state.showPasswordField && state.backupTarget == null && !state.unlocking &&
         state.message == null && !state.lostCutOffSave && !finishingSave && lostChange == null
     BackHandler(enabled = state.unlocking && !finishingSave, onBack = onCancelUnlock)
+    val vaults = vaultSheet?.state?.collectAsStateWithLifecycle()?.value ?: VaultSheetState()
     LightSystemBarIcons()
     Box(
         modifier = modifier
@@ -212,17 +229,17 @@ fun LockScreen(
                 )
                 return@Column
             }
-            // One line: when the lock waited on a save, its line replaces the cut-off note.
-            val lostLine = when {
-                lostChange == LostChange.NOT_SAVED -> R.string.lock_change_not_saved
-                lostChange != null -> R.string.lock_change_maybe_not_saved
-                state.lostCutOffSave -> R.string.lock_cut_off_save
-                else -> null
+            // One line per vault: when the lock waited on a save, its line replaces the cut-off
+            // note about the same vault.
+            val lostLine = lostChange?.let {
+                stringResource(if (it.change == LostChange.NOT_SAVED) R.string.lock_change_not_saved else R.string.lock_change_maybe_not_saved, it.fileName)
             }
-            lostLine?.let {
+            val sameVault = lostChange != null && lostChange.location == state.vaultLocation
+            val cutOffLine = stringResource(R.string.lock_cut_off_save, state.vaultName.orEmpty()).takeIf { state.lostCutOffSave && !sameVault }
+            listOfNotNull(lostLine, cutOffLine).forEach {
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    stringResource(it),
+                    it,
                     color = VeilText,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -230,36 +247,43 @@ fun LockScreen(
             }
             if (state.vaultName != null) {
                 Spacer(Modifier.height(14.dp))
-                FileChip(state.vaultName)
-                // A file another app handed over gets a lasting read and write grant only
-                // through the picker, which opens at that file.
-                val choose = if (state.openedFromApp) R.string.lock_make_it_your_vault else R.string.lock_choose_different
-                if (state.showPasswordField && !state.offered) {
-                    TextButton(onClick = onChooseFile, enabled = !state.unlocking) { Text(stringResource(choose)) }
+                val incoming = state.offered || state.openedFromApp
+                if (vaultSheet != null && vaults.rows.size > 1 && !incoming) {
+                    VaultButton(state.vaultName, enabled = !state.unlocking) { vaultSheet.open(noneMarked = state.fileWaiting) }
+                    VaultSheet(vaultSheet, onSwitchVault, onChooseFile, onSheetShown, darkScreen = true)
+                } else {
+                    FileChip(state.vaultName)
+                    if (state.showPasswordField && !state.offered) {
+                        // A file another app handed over gets a lasting read and write grant only
+                        // through the picker, which opens at that file.
+                        val choose = if (state.openedFromApp) R.string.lock_make_it_your_vault else R.string.vault_sheet_open_another
+                        val blocked = state.openedFromApp && vaults.full
+                        TextButton(onClick = onChooseFile, enabled = !state.unlocking && !blocked, colors = veilLink()) {
+                            Text(stringResource(choose))
+                        }
+                        if (blocked) RemoveFirst()
+                    }
                 }
             }
             val incomingLine = when {
-                state.offered -> state.offeredInPlaceOf?.let { stringResource(R.string.lock_offered_file, it) } ?: stringResource(R.string.lock_offered_first_file)
+                state.offered -> stringResource(if (state.offeredListed) R.string.lock_offered_listed else R.string.lock_offered_file)
                 state.openedFromApp -> stringResource(R.string.lock_opened_from_app)
                 else -> null
             }
             incomingLine?.let {
                 Spacer(Modifier.height(14.dp))
                 Text(it, color = VeilText, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                state.openedInPlaceOf?.takeIf { state.openedFromApp }?.let { replaced ->
-                    Text(stringResource(R.string.lock_opened_replaces, replaced), color = VeilText, textAlign = TextAlign.Center)
-                }
-                TextButton(onClick = onCancelIncoming, enabled = !state.unlocking) { Text(stringResource(R.string.lock_incoming_cancel)) }
+                TextButton(onClick = onCancelIncoming, enabled = !state.unlocking, colors = veilLink()) { Text(stringResource(R.string.lock_incoming_cancel)) }
             }
             state.message?.takeIf { it != LockMessage.WrongPassword && (state.backupTarget == null || it == LockMessage.BackupDamaged || it.isKeyFileProblem) }?.let {
                 Spacer(Modifier.height(18.dp))
                 ProblemCard(it)
                 if (state.canRetry) {
-                    TextButton(onClick = onRetry) { Text(stringResource(R.string.lock_retry)) }
+                    TextButton(onClick = onRetry, colors = veilLink()) { Text(stringResource(R.string.lock_retry)) }
                 }
                 // Hidden once the copy is the target: a failed copy is not shown again.
                 state.lastCopy?.takeIf { state.backupTarget == null }?.let { copy ->
-                    TextButton(onClick = onOpenLastCopy) {
+                    TextButton(onClick = onOpenLastCopy, colors = veilLink()) {
                         Text(stringResource(R.string.lock_open_last_copy, EntryTimes.past(LocalResources.current, copy.backup.createdAt, Instant.now(), ZoneId.systemDefault())))
                     }
                 }
@@ -272,7 +296,7 @@ fun LockScreen(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
-                TextButton(onClick = onCancelBackup, enabled = !state.unlocking) { Text(stringResource(R.string.lock_backup_cancel)) }
+                TextButton(onClick = onCancelBackup, enabled = !state.unlocking, colors = veilLink()) { Text(stringResource(R.string.lock_backup_cancel)) }
             }
             Spacer(Modifier.weight(1f).height(24.dp))
             state.slow?.takeIf { state.showPasswordField }?.let { slow ->
@@ -312,7 +336,7 @@ fun LockScreen(
                 PasswordField(state, password, onUnlock)
                 // Only the name shows, never the key file's location or contents.
                 if (state.keyFileName == null) {
-                    TextButton(onClick = onAddKeyFile, enabled = !state.unlocking) { Text(stringResource(R.string.lock_add_key_file)) }
+                    TextButton(onClick = onAddKeyFile, enabled = !state.unlocking, colors = veilLink()) { Text(stringResource(R.string.lock_add_key_file)) }
                 } else {
                     Spacer(Modifier.height(8.dp))
                     KeyFileChip(state.keyFileName, enabled = !state.unlocking, onRemove = onRemoveKeyFile)
@@ -321,7 +345,7 @@ fun LockScreen(
             }
             if (useBiometric) {
                 BiometricAction(state, biometricButton, onBiometric)
-                TextButton(onClick = onUsePassword, enabled = !state.unlocking) { Text(stringResource(R.string.lock_use_password), color = VeilText) }
+                TextButton(onClick = onUsePassword, enabled = !state.unlocking, colors = veilLink()) { Text(stringResource(R.string.lock_use_password)) }
             } else {
                 PrimaryAction(state, onChooseFile, onUnlock, onOpenOffered)
             }
@@ -382,6 +406,37 @@ private fun FileChip(name: String) {
         Icon(painterResource(R.drawable.ic_description), contentDescription = null, tint = VeilText.copy(alpha = 0.82f), modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
         Text(name, color = VeilText.copy(alpha = 0.82f), fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// Says why a file can't be added while KashPass lists as many vaults as it keeps.
+@Composable
+private fun RemoveFirst() = Text(stringResource(R.string.vault_sheet_full), color = VeilMuted, fontSize = 13.sp, textAlign = TextAlign.Center)
+
+// The vault's name as the button that opens the Switch vault sheet. TalkBack reads the name, then
+// "Switch vault" as what a tap does.
+@Composable
+private fun VaultButton(name: String, enabled: Boolean, onOpen: () -> Unit) {
+    val focus = LocalFocusManager.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.12f))
+            .clickable(enabled, onClickLabel = stringResource(R.string.vault_sheet_switch), role = Role.Button) {
+                // Keeps the keyboard from coming back over the next vault or the biometric prompt
+                // when the sheet closes.
+                focus.clearFocus()
+                onOpen()
+            }
+            .heightIn(min = 48.dp)
+            .padding(start = 14.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val tint = VeilText.copy(alpha = if (enabled) 0.82f else 0.38f)
+        Icon(painterResource(R.drawable.ic_description), contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(name, color = tint, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Icon(painterResource(R.drawable.ic_arrow_drop_down), contentDescription = null, tint = tint)
     }
 }
 
@@ -528,10 +583,16 @@ private fun PrimaryAction(state: LockUiState, onChooseFile: () -> Unit, onUnlock
     when {
         // First, so a file being taken or checked shows the spinner in place of every button.
         state.checking -> CircularProgressIndicator(color = VeilMuted)
-        state.offered -> Button(onClick = onOpenOffered, colors = colors, shape = shape, modifier = modifier) {
-            Icon(painterResource(R.drawable.ic_folder_open), contentDescription = null, modifier = Modifier.size(19.dp))
-            Spacer(Modifier.width(9.dp))
-            Text(stringResource(R.string.lock_open_this_file), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        state.offered -> {
+            if (state.offeredBlocked) {
+                RemoveFirst()
+                Spacer(Modifier.height(8.dp))
+            }
+            Button(onClick = onOpenOffered, enabled = !state.offeredBlocked, colors = colors, shape = shape, modifier = modifier) {
+                Icon(painterResource(R.drawable.ic_folder_open), contentDescription = null, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(9.dp))
+                Text(stringResource(R.string.lock_open_this_file), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+            }
         }
         state.vaultName == null -> Button(onClick = onChooseFile, colors = colors, shape = shape, modifier = modifier) {
             Icon(painterResource(R.drawable.ic_folder_open), contentDescription = null, modifier = Modifier.size(19.dp))
@@ -587,6 +648,8 @@ private fun problemText(message: LockMessage): Pair<String?, String> = when (mes
     LockMessage.BackupDamaged -> null to stringResource(R.string.backup_damaged)
     LockMessage.NotEnoughMemory -> null to stringResource(R.string.error_not_enough_memory)
     LockMessage.ChooseFailed -> null to stringResource(R.string.error_choose_failed)
+    LockMessage.NoPicker -> null to stringResource(R.string.error_no_picker)
+    LockMessage.ListFull -> null to stringResource(R.string.error_vault_list_full)
     LockMessage.KeyFileDamaged -> null to stringResource(R.string.error_key_file_damaged)
     LockMessage.NotKeyFile -> null to stringResource(R.string.error_not_key_file)
     LockMessage.KeyFileMismatch -> null to stringResource(R.string.error_key_file_mismatch)

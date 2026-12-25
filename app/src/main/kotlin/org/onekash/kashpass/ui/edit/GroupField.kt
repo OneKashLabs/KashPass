@@ -35,6 +35,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import org.onekash.kashpass.R
+import org.onekash.kashpass.ui.components.ProtectWindow
 import org.onekash.kashpass.ui.input.noAutofill
 
 /** What the "New group name" field calls; see [EditorViewModel] for each. */
@@ -73,6 +74,7 @@ private fun GroupMenu(state: EditorUiState, enabled: Boolean, onGroup: (String?)
             modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled).noAutofill(),
         )
         ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            ProtectWindow()
             for (choice in state.groups) {
                 val current = state.newGroup == null && choice === chosen
                 DropdownMenuItem(

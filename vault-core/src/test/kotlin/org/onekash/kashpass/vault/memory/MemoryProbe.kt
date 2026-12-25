@@ -350,9 +350,12 @@ internal object MemoryProbe {
             return BackupResult.Added(BackupInfo("backup-$counter", Instant.now(), bytes.size.toLong(), kind, sha))
         }
 
-        override suspend fun keepNewest(location: String, count: Int) = 0
+        override suspend fun keepNewest(count: Int) = 0
+        override suspend fun otherCounts(location: String) = emptyList<Int>()
 
         override suspend fun delete(location: String, id: String) = BackupDeletion.NotFound
+
+        override suspend fun deleteAll(location: String) = true
 
         override suspend fun list(location: String) = emptyList<BackupInfo>()
 

@@ -83,26 +83,42 @@ class StoredFormatProperties {
                 planted.sets.forEach { (key, value) -> putStringSet(key, value) }
             }.commit()
             val store = PrefsVaultStateStore(context)
-            val ours = { key: String -> planted.strings[key]?.startsWith("$LOCATION\n") == true }
+            // Every stored text for LOCATION, from the record set and version 1.2's key.
+            val texts = { records: String, old: String ->
+                (planted.sets[records].orEmpty() + listOfNotNull(planted.strings[old])).filter { it.startsWith("$LOCATION\n") }
+            }
+            val listed = store.vaults()
+            assertEquals("each vault is listed once", listed.size, listed.map { it.location }.toSet().size)
+            assertEquals(store.vault(), listed.firstOrNull())
+            count("a second vault", listed.size > 1)
             count("vault", store.vault() != null)
             count("key file", store.keyFile(LOCATION) != null)
-            count("key file refused", ours("key_file") && store.keyFile(LOCATION) == null)
+            count("key file refused", texts("key_files", "key_file").isNotEmpty() && store.keyFile(LOCATION) == null)
             val baseline = store.kdfBaseline(LOCATION)
-            baseline?.let { assertEquals("a baseline holds the numbers stored", it, storedKdf(planted.strings.getValue("kdf_baseline"))) }
+            val baselines = texts("kdf_baselines", "kdf_baseline")
+            assertEquals("a baseline that can be read is found", baselines.any { storedKdf(it) != null }, baseline != null)
+            baseline?.let { assertTrue("a baseline holds the numbers stored", it in baselines.map(::storedKdf)) }
             count("aes baseline", baseline is KdfSettings.AesKdf)
             count("argon2 baseline", baseline is KdfSettings.Argon2)
-            count("baseline refused", ours("kdf_baseline") && baseline == null)
+            count("baseline refused", baselines.isNotEmpty() && baseline == null)
             count("dismissed", store.weakWarningDismissedFor(LOCATION) != null)
             count("newest", store.newestSeen(LOCATION) != null)
-            count("newest refused", ours("newest_seen") && store.newestSeen(LOCATION) == null)
+            count("newest refused", texts("newest_seen_times", "newest_seen").isNotEmpty() && store.newestSeen(LOCATION) == null)
             assertEquals(planted.keep, store.backupKeep())
             store.biometricOfferShown(LOCATION)
             store.biometricNeedsKeyFile(LOCATION)
             store.keyFileUnlock(LOCATION)
             store.clear(LOCATION)
+            assertNull(store.kdfBaseline(LOCATION))
+            store.recordOpened(LOCATION, Instant.EPOCH)
+            store.saveVault(LOCATION, "a")
+            store.saveVault(OTHER, "b")
+            assertEquals(listOf(OTHER, LOCATION), store.vaults().map { it.location }.take(2))
+            store.forget(LOCATION)
+            assertTrue(LOCATION !in store.vaults().map { it.location })
         }
         val missing = listOf(
-            "vault", "key file", "key file refused", "aes baseline", "argon2 baseline", "baseline refused", "dismissed", "newest", "newest refused",
+            "vault", "a second vault", "key file", "key file refused", "aes baseline", "argon2 baseline", "baseline refused", "dismissed", "newest", "newest refused",
         ).filter { it !in reached }
         assertTrue("never reached: $missing ($reached)", missing.isEmpty())
     }
@@ -155,8 +171,8 @@ class StoredFormatProperties {
             store.saveKeyFileUnlock(w.location, !w.flag)
 
             val again = PrefsVaultStateStore(context)
-            assertEquals(RememberedVault(w.location, w.name, w.readOnly), again.vault())
-            assertEquals(RememberedKeyFile(w.keyFile, w.name), again.keyFile(w.location))
+            assertEquals(RememberedVault(w.location, shownName(w.name), w.readOnly), again.vault())
+            assertEquals(RememberedKeyFile(w.keyFile, shownName(w.name)), again.keyFile(w.location))
             assertEquals(w.baseline, again.kdfBaseline(w.location))
             assertEquals(w.dismissed, again.weakWarningDismissedFor(w.location))
             assertEquals(w.newest, again.newestSeen(w.location))
@@ -171,6 +187,18 @@ class StoredFormatProperties {
             assertNull(again.weakWarningDismissedFor(w.other))
             assertNull(again.newestSeen(w.other))
             assertEquals(false, again.biometricOfferShown(w.other))
+
+            // A second vault's state takes nothing from the first.
+            again.saveVault(w.other, "other", !w.readOnly)
+            again.saveKeyFile(w.other, "content://k", "k")
+            again.saveKdfBaseline(w.other, w.dismissed)
+            again.saveWeakWarningDismissed(w.other, w.baseline)
+            again.saveNewestSeen(w.other, Instant.EPOCH)
+            assertEquals(listOf(RememberedVault(w.other, "other", !w.readOnly), RememberedVault(w.location, shownName(w.name), w.readOnly)), again.vaults())
+            assertEquals(RememberedKeyFile(w.keyFile, shownName(w.name)), again.keyFile(w.location))
+            assertEquals(w.baseline, again.kdfBaseline(w.location))
+            assertEquals(w.dismissed, again.weakWarningDismissedFor(w.location))
+            assertEquals(w.newest, again.newestSeen(w.location))
         }
     }
 
@@ -294,7 +322,8 @@ class StoredFormatProperties {
         // PrefsVaultStateStore's keys, each planted by PLANTED_VAULT_STATE with the type it stores.
         val STRING_KEYS = listOf("vault_uri", "vault_name", "kdf_baseline", "weak_warning_dismissed", "newest_seen", "key_file")
         val SET_KEYS = listOf("biometric_offer_shown", "biometric_needs_key_file", "key_file_unlock")
-        val VAULT_KEYS = (STRING_KEYS + SET_KEYS + listOf("vault_read_only", "backup_keep")).toSet()
+        val RECORD_KEYS = listOf("vault_list", "kdf_baselines", "weak_warnings_dismissed", "newest_seen_times", "key_files")
+        val VAULT_KEYS = (STRING_KEYS + SET_KEYS + RECORD_KEYS + listOf("vault_read_only", "backup_keep")).toSet()
 
         // Numbers as stored text: in range, out of range, signed, padded, empty or not numbers.
         val NUMBER: Arb<String> = Arb.choice(
@@ -346,6 +375,23 @@ class StoredFormatProperties {
             Arb.list(Generators.anyText, 0..4).map { it.joinToString("\n") },
         )
 
+        // A vault_list record "<order>\n<opened>\n<r or w>\n<location>\n<name>", or text near it.
+        val LIST_RECORD: Arb<String> = Arb.choice(
+            Arb.bind(NUMBER, NUMBER, Arb.element("r", "w", "", "x"), Arb.element(LOCATION, OTHER, ""), Generators.anyText) { order, opened, access, location, name ->
+                listOf(order, opened, access, location, name).joinToString("\n")
+            },
+            Arb.list(Generators.anyText, 0..6).map { it.joinToString("\n") },
+        )
+
+        // Record sets for RECORD_KEYS, in that order.
+        val PLANTED_RECORDS: Arb<List<Set<String>?>> = Arb.bind(
+            Arb.set(LIST_RECORD, 0..4).orNull(0.3),
+            Arb.set(stored(KDF_TEXT), 0..3).orNull(0.3),
+            Arb.set(stored(KDF_TEXT), 0..3).orNull(0.3),
+            Arb.set(stored(NUMBER), 0..3).orNull(0.3),
+            Arb.set(stored(Arb.list(Generators.anyText, 0..3).map { it.joinToString("\n") }), 0..3).orNull(0.3),
+        ) { list, baselines, dismissed, newest, keyFiles -> listOf(list, baselines, dismissed, newest, keyFiles) }
+
         val PLANTED_VAULT_STATE: Arb<PlantedVaultState> = Arb.bind(
             stored(KDF_TEXT).orNull(0.3),
             stored(KDF_TEXT).orNull(0.3),
@@ -355,7 +401,8 @@ class StoredFormatProperties {
             Arb.boolean().orNull(0.3),
             Arb.int().orNull(0.3),
             Arb.list(Arb.set(Arb.choice(Generators.anyText, Arb.constant(Sha256.ofLocation(LOCATION))), 0..3).orNull(0.3), 3..3),
-        ) { baseline, dismissed, newest, keyFile, vault, readOnly, keep, sets ->
+            PLANTED_RECORDS,
+        ) { baseline, dismissed, newest, keyFile, vault, readOnly, keep, sets, records ->
             PlantedVaultState(
                 strings = listOfNotNull(
                     vault[0]?.let { "vault_uri" to it }, vault[1]?.let { "vault_name" to it }, baseline?.let { "kdf_baseline" to it },
@@ -363,7 +410,7 @@ class StoredFormatProperties {
                 ).toMap(),
                 readOnly = readOnly,
                 keep = keep,
-                sets = SET_KEYS.zip(sets).mapNotNull { (key, value) -> value?.let { key to it } }.toMap(),
+                sets = (SET_KEYS.zip(sets) + RECORD_KEYS.zip(records)).mapNotNull { (key, value) -> value?.let { key to it } }.toMap(),
             )
         }
 

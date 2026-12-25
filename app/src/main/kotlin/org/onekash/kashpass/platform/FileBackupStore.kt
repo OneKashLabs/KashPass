@@ -85,7 +85,28 @@ class FileBackupStore(
         return BackupResult.Added(all.firstOrNull { it.id == name } ?: BackupInfo(name, now(), bytes.size.toLong(), kind, sha))
     }
 
-    override suspend fun keepNewest(location: String, count: Int): Int = adding.withLock { withContext(io) { trim(folder(location), count) } }
+    override suspend fun keepNewest(count: Int): Int = adding.withLock { withContext(io) { folders().sumOf { trim(it, count) } } }
+
+    override suspend fun otherCounts(location: String): List<Int>? = adding.withLock {
+        withContext(io) {
+            val own = folder(location).name
+            try {
+                if (!root.exists()) return@withContext emptyList()
+                root.listFiles { f -> f.isDirectory && f.name != own }?.map { folder ->
+                    if (folder.list() == null) return@withContext null
+                    infos(folder).size
+                }
+            } catch (e: RuntimeException) {
+                null
+            }
+        }
+    }
+
+    private fun folders(): List<File> = try {
+        root.listFiles { f -> f.isDirectory }.orEmpty().toList()
+    } catch (e: RuntimeException) {
+        emptyList()
+    }
 
     // Deletes the folder's copies beyond the newest [count]; returns how many it deleted. Never
     // throws.
@@ -103,12 +124,7 @@ class FileBackupStore(
      */
     suspend fun pruneAll() = adding.withLock {
         withContext(io) {
-            val folders = try {
-                root.listFiles { f -> f.isDirectory }.orEmpty()
-            } catch (e: RuntimeException) {
-                emptyArray()
-            }
-            for (folder in folders) {
+            for (folder in folders()) {
                 try {
                     folder.listFiles { f -> f.name.endsWith(".tmp") }?.forEach { it.delete() }
                     trim(folder, keep())
@@ -136,6 +152,25 @@ class FileBackupStore(
             } catch (e: RuntimeException) {
                 // A SecurityException from storage, or any other: a failed delete, no crash.
                 BackupDeletion.Failed
+            }
+        }
+    }
+
+    // Runs under the same lock as [add], so an add that is running ends first and its copy goes
+    // too.
+    override suspend fun deleteAll(location: String): Boolean = adding.withLock {
+        withContext(io) {
+            try {
+                val folder = folder(location)
+                val copies = infos(folder).asReversed().map { File(folder, it.id) }
+                // A copy that can't be deleted ends the run, so the newer ones stay.
+                if (copies.all { it.delete() }) {
+                    folder.listFiles().orEmpty().forEach { it.delete() }
+                    folder.delete()
+                }
+                !folder.exists()
+            } catch (e: RuntimeException) {
+                false
             }
         }
     }

@@ -154,6 +154,59 @@ class SessionSwapTest {
         assertEquals(PreviousPasswordsState(previous.items), previous)
     }
 
+    // One entry with an attachment "a" holding [content], or none.
+    private fun withFile(content: ByteArray?) = TestVaults.rawXmlVault(
+        TestVaults.keePassXml(entry(10, "Gmail", more = if (content == null) "" else "<Binary><Key>a</Key><Value Ref=\"0\" /></Binary>")),
+        listOfNotNull(content),
+    )
+
+    @Test
+    fun `an open attachment stays open over a swap and shows the new text`() = runTest(dispatcher) {
+        for (readFirst in listOf(true, false)) {
+            open(withFile("old".toByteArray()))
+            val vm = vm()
+            vm.openEntry(id(10))
+            vm.state()
+            vm.openAttachment("a")
+            if (readFirst) assertEquals("old", vm.state().openAttachment?.text)
+            swap(withFile("new".toByteArray()))
+            assertFalse("nothing is copied from the old session", vm.copyAttachment())
+            // A change made before the view model sees the swap.
+            vm.setQuery("gmail")
+            assertEquals("new", vm.state().openAttachment?.text)
+            assertEquals(listOf("new"), vm.state().openAttachment?.blocks)
+        }
+        assertTrue(copies.isEmpty())
+    }
+
+    @Test
+    fun `an open attachment closes when the new session has none of its name or no text in it`() = runTest(dispatcher) {
+        for (content in listOf(null, byteArrayOf(0, 1))) {
+            open(withFile("old".toByteArray()))
+            val vm = vm()
+            vm.openEntry(id(10))
+            vm.state()
+            vm.openAttachment("a")
+            assertNotNull(vm.state().openAttachment?.text)
+            swap(withFile(content))
+            assertNull(vm.state().openAttachment)
+            assertEquals("Gmail", vm.state().openEntry?.title)
+        }
+    }
+
+    @Test
+    fun `an open attachment closes when the new session has no such entry`() = runTest(dispatcher) {
+        open(withFile("old".toByteArray()))
+        val vm = vm()
+        vm.openEntry(id(10))
+        vm.state()
+        vm.openAttachment("a")
+        assertNotNull(vm.state().openAttachment?.text)
+        swap(vault(entry(11, "Bank")))
+        assertNull(vm.state().openEntry)
+        assertNull(vm.state().openAttachment)
+    }
+
     @Test
     fun `before the view model sees a swap its state already shows no value of the old session`() = runTest(dispatcher) {
         open(standard())

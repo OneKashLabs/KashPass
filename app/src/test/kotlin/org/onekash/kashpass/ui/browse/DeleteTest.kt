@@ -184,7 +184,7 @@ class DeleteTest {
 
     @Test
     fun `a lock saves staged deletes behind the cover`() = runTest(dispatcher) {
-        val locker = org.onekash.kashpass.lock.LockController(sessions, backgroundScope, { testScheduler.currentTime }, coordinator)
+        val locker = org.onekash.kashpass.lock.LockController(sessions, backgroundScope, { testScheduler.currentTime }, coordinator) { "Passwords.kdbx" }
         vm.delete(id("Router"), window)
         locker.lock()
         advanceUntilIdle()

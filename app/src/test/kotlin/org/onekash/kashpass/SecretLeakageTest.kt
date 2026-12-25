@@ -2,6 +2,7 @@ package org.onekash.kashpass
 
 import android.net.Uri
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -33,9 +34,9 @@ import org.robolectric.shadows.ShadowLog
 
 /**
  * Follows one set of secrets through the real path (choose the file, a wrong password, the right
- * password typed into the field, search, reveal, copy, edit with a generated password, lock) and
- * checks that none of them reaches a log or a file in the app's data directory. Every vault value
- * here is a test sentinel.
+ * password typed into the field, search, open an attachment, reveal, copy, edit with a generated
+ * password, lock) and checks that none of them reaches a log or a file in the app's data directory.
+ * Every vault value here is a test sentinel.
  */
 @OptIn(ExperimentalTestApi::class)
 @Config(qualifiers = "w411dp-h891dp")
@@ -69,6 +70,20 @@ class SecretLeakageTest {
         rule.waitUntilAtLeastOneExists(hasText("Notes · Recovery hint", substring = true), TIMEOUT)
         rule.onNode(hasSetTextAction()).performTextClearance()
         rule.onNode(hasSetTextAction()).performTextInput("Example")
+        // A text attachment, opened and copied, then Back out of the viewer and the entry.
+        rule.onNodeWithText("Example Bank").performClick()
+        rule.waitUntilAtLeastOneExists(hasText(ATTACHMENT_NAME) and hasClickAction(), TIMEOUT)
+        rule.onNodeWithText(ATTACHMENT_NAME).performScrollTo().performClick()
+        rule.waitUntilAtLeastOneExists(hasText(ATTACHMENT_TEXT), TIMEOUT)
+        rule.onNodeWithContentDescription("Copy $ATTACHMENT_NAME").performClick()
+        rule.waitForIdle()
+        val clip = rule.activity.getSystemService(android.content.ClipboardManager::class.java)
+        assertEquals(ATTACHMENT_TEXT, clip.primaryClip!!.getItemAt(0).text.toString())
+        assertTrue("the clip is marked sensitive", clip.primaryClipDescription!!.extras.getBoolean(SensitiveClipboard.SENSITIVE_KEY))
+        repeat(2) {
+            androidx.test.espresso.Espresso.pressBack()
+            rule.waitForIdle()
+        }
         rule.onNodeWithText("Example Mail").performClick()
         rule.onNodeWithContentDescription("Show Password").performClick()
         rule.onNodeWithContentDescription("Show One-time code key").performScrollTo().performClick()
@@ -220,11 +235,15 @@ class SecretLeakageTest {
         val KEY_FILE: Uri = Uri.parse("content://org.onekash.kashpass.test.drive/document/vault.keyx")
         const val WRONG_PASSWORD = "wrong-sentinel-7Q"
         const val EDITED_TITLE = "edited-sentinel-9X"
+        const val ATTACHMENT_NAME = "recovery-codes.txt"
+        const val ATTACHMENT_TEXT = "1111 2222"
         const val TIMEOUT = 60_000L
 
-        // The master password, a wrong one, and the vault's values, titles, user names and
-        // custom field names (see TestVaults.browserVault).
+        // The master password, a wrong one, and the vault's values, titles, user names,
+        // custom field names and attachment (see TestVaults.browserVault).
         val SECRETS = listOf(
+            ATTACHMENT_NAME,
+            ATTACHMENT_TEXT,
             TestVaults.PASSWORD,
             WRONG_PASSWORD,
             EDITED_TITLE,

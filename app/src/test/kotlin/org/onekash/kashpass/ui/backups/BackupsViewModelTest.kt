@@ -3,6 +3,7 @@ package org.onekash.kashpass.ui.backups
 import java.time.Duration
 import java.time.Instant
 import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -460,7 +461,7 @@ class BackupsViewModelTest {
     fun `a staged copy already gone counts as deleted, with no notice`() {
         val items = sheetWith(2, window = 300)
         vm.stageDelete(items[2], window.milliseconds)
-        runBlocking { backups.keepNewest(loc, 2) }
+        runBlocking { backups.keepNewest(2) }
         // Undo reads 0 as soon as the commit starts; the list follows once it ends.
         await { vm.state.value?.undo == 0 && vm.state.value?.items == listOf(items[0], items[1]) }
         assertNull(vm.state.value!!.notice)
@@ -475,5 +476,64 @@ class BackupsViewModelTest {
         // Undo reads 0 as soon as the commit starts; the list follows once it ends.
         await { vm.state.value?.undo == 0 && vm.state.value?.items?.any { it.id == items[1].id } == true }
         assertNull(vm.state.value!!.notice)
+    }
+
+    // Locks, then opens another vault with one copy and shows its sheet, while the first vault's
+    // staged delete still runs.
+    private fun switchDuringDelete(start: () -> Unit) {
+        val gate = CompletableDeferred<Unit>()
+        backups.deleteGate = gate
+        start()
+        await { "delete" in backups.started }
+        val other = "content://other/document/2"
+        val bytes = TestVaults.bytes(aesRounds = 1_000UL)
+        storage.put(other, bytes)
+        sessions.lock()
+        runBlocking {
+            val opened = opener.open(other, TestVaults.PASSWORD.toCharArray()) as OpenResult.Unlocked
+            sessions.set(Unlocked(other, opened.session, opened.kdf, false))
+        }
+        vm.show()
+        await { vm.state.value?.items?.size == 1 }
+        gate.complete(Unit)
+        await { stored().size == 2 }
+        repeat(10) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(20)
+        }
+        assertEquals(runBlocking { backups.list(other) }, vm.state.value!!.items)
+    }
+
+    @Test
+    fun `a delete that ends after a switch leaves the other vault's list as it is`() {
+        val items = sheetWith(2, window = 1)
+        switchDuringDelete { vm.stageDelete(items[2], window.milliseconds) }
+    }
+
+    @Test
+    fun `a copy tapped before a switch doesn't open over the other vault`() {
+        val items = sheetWith(2)
+        vm.stageDelete(items[2], window.milliseconds)
+        switchDuringDelete { vm.select(items[1]) }
+        assertNull(sessions.current.value!!.backup)
+        assertEquals(false, vm.state.value!!.failed)
+    }
+
+    @Test
+    fun `a lower count refused because the copies can't be counted says so and changes nothing`() {
+        sheetWith(2)
+        backups.uncountable = true
+        vm.setKeep(2, confirmed = 1)
+        await { vm.state.value?.notice == BackupsNotice.KEEP_FAILED }
+        assertEquals(30, vm.state.value!!.keep)
+        assertEquals(3, stored().size)
+    }
+
+    @Test
+    fun `the copies a lower count removes include the other vaults' copies`() {
+        runBlocking { repeat(4) { backups.add("content://other/document/2", byteArrayOf(it.toByte()), BackupKind.BEFORE_SAVE) } }
+        sheetWith(2)
+        assertEquals(listOf(4), vm.state.value!!.others)
+        assertEquals(3, vm.state.value!!.removedBy(2))
     }
 }

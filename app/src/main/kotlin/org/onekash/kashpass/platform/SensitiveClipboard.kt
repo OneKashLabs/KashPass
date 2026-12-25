@@ -74,12 +74,13 @@ class ClipboardDeadlineStore(context: Context) {
 
 /**
  * Copies values marked sensitive and clears them [TIMEOUT_MS] later, best effort: an in-process
- * timer while KashPass runs, a [ClearAlarm] that wakes a frozen process, and [clearIfDue] on every
- * start. In the foreground a clip that another app or the user replaced is left in place. A clip
- * KashPass can't read is cleared regardless: Android 10+ hides the clip from an app in the
- * background or without window focus. A deadline from before the current boot is dropped without
- * clearing, because Android empties the clipboard on reboot. No method throws: a clear that fails
- * keeps the deadline and the alarm, so the alarm, the next start or the next lock tries again.
+ * timer while KashPass runs, a [ClearAlarm] that wakes a frozen process, and [clearIfDue] when
+ * the process starts and on each return to it. In the foreground a clip that another app or the
+ * user replaced is left in place. A clip KashPass can't read is cleared regardless: Android 10+
+ * hides the clip from an app in the background or without window focus. A deadline from before the
+ * current boot is dropped without clearing, because Android empties the clipboard on reboot. No
+ * method throws: a clear that fails keeps the deadline and the alarm, so the alarm, the next start
+ * or the next lock tries again.
  */
 class SensitiveClipboard(
     private val clipboard: ClipboardManager,

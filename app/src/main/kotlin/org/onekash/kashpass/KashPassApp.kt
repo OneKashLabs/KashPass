@@ -11,6 +11,7 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.onekash.kashpass.lock.LockController
 import org.onekash.kashpass.lock.LockOnCrash
@@ -97,11 +98,17 @@ class AppGraph(context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /**
-     * True from the activity's start or focus regain until it stops or loses window focus; the
-     * clipboard reads it to choose its clearing rule.
+     * True while the activity is the top resumed one, which it isn't while another window beside
+     * it is in use. The clipboard reads it to choose its clearing rule.
      */
     @Volatile
     var inForeground = false
+
+    /**
+     * True from a copy saved while the vault list was full until a screen says so; a lock or a
+     * recreated activity can come first.
+     */
+    val copyKept = MutableStateFlow(false)
 
     val sessions = SessionHolder()
     val state = PrefsVaultStateStore(context)
@@ -114,8 +121,6 @@ class AppGraph(context: Context) {
         availability = biometrics::availability,
         strongBox = context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE),
     )
-    val files = VaultFileAccess(ResolverUriGrants(context.contentResolver), state, Dispatchers.IO, unlockKeys, VaultFileAccess.displayNameFrom(context.contentResolver))
-
     val markers = PrefsSaveMarkerStore(context)
 
     /**
@@ -128,16 +133,23 @@ class AppGraph(context: Context) {
         keep = { BackupRetention.keepOf(state.backupKeep()) },
         pinned = markers::isPending,
     )
+
     // Provider calls that ran past their deadline finish in this scope.
     private val providerCalls = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val fileNames = VaultFileAccess.answeredInTime(providerCalls, nameOf = VaultFileAccess.displayNameFrom(context.contentResolver))
+
+    val files = VaultFileAccess(
+        ResolverUriGrants(context.contentResolver), state, Dispatchers.IO, unlockKeys, backups, markers,
+        nameOf = fileNames,
+    )
 
     /** Every provider call but a write stops after 30 s; opener, saver and coordinator share it. */
     val storage: VaultStorage = DeadlineStorage(SafVaultStorage.forResolver(context, Dispatchers.IO), providerCalls)
     val opener: VaultOpening = VaultOpener.create(storage, state, Dispatchers.IO, backups, markers)
 
-    /** The remembered vault's key file, read through [storage] for each unlock. */
+    /** Each listed vault's key file, read through [storage] for each unlock. */
     val keyFiles = KeyFileAccess(
-        ResolverUriGrants(context.contentResolver), state, storage, Dispatchers.IO, VaultFileAccess.displayNameFrom(context.contentResolver),
+        ResolverUriGrants(context.contentResolver), state, storage, Dispatchers.IO, fileNames,
     )
 
     /** Provider writes run here, so a write that outlasts the save's deadline runs to the end. */
@@ -148,9 +160,9 @@ class AppGraph(context: Context) {
     /** The backup count and single-copy deletes for the Vault backups sheet. */
     val backupSettings = BackupSettings(state, backups, sessions) { markers.isPending(Sha256.ofLocation(it)) }
 
-    /** Biometric unlock for the remembered vault. */
+    /** Biometric unlock for each listed vault. */
     val biometricUnlock = BiometricUnlock(unlockKeys, opener, state, sessions)
-    val locker = LockController(sessions, appScope, saves = saves)
+    val locker = LockController(sessions, appScope, saves = saves) { shownFileName(sessions.current.value, files) }
     val clipboard = SensitiveClipboard(
         clipboard = context.getSystemService(ClipboardManager::class.java),
         deadlines = ClipboardDeadlineStore(context),

@@ -16,14 +16,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.onekash.kashpass.testing.assertLeftToRight
 import org.onekash.kashpass.ui.format.EntryTimes
+import org.onekash.kashpass.testing.assertOpenedWindowProtected
 import org.onekash.kashpass.ui.theme.KashPassTheme
+import org.onekash.kashpass.vault.doc.ProtectedText
 import org.onekash.kashpass.vault.index.EntryDetails
 import org.onekash.kashpass.vault.index.EntryField
 import org.onekash.kashpass.vault.index.FieldKind
 import org.onekash.kashpass.vault.index.FieldValue
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @Config(qualifiers = "w411dp-h891dp")
 @RunWith(RobolectricTestRunner::class)
@@ -349,5 +353,32 @@ class EntrySheetTest {
         rule.onNodeWithContentDescription("Copy User name").performClick()
         assertEquals(emptyList<String>(), copied)
         rule.onNodeWithContentDescription("Open URL").assertDoesNotExist()
+    }
+
+    @Test
+    fun `only accessibility tools can read the entry sheet`() {
+        show(details())
+        rule.waitForIdle()
+        assertOpenedWindowProtected()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "ar-w411dp-h891dp")
+    fun `a shown code keeps its order on a right-to-left phone`() {
+        showCode(codeDetails())
+        rule.assertLeftToRight(CodeClock.display("287082", true))
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "ar-w411dp-h891dp")
+    fun `a shown password with no letters keeps its order on a right-to-left phone`() {
+        val password = "1111 2222"
+        show(
+            details().copy(fields = listOf(EntryField("Password", FieldKind.PASSWORD, FieldValue.Protected(ProtectedText.of(password))))),
+            revealed = setOf("Password"),
+        )
+        rule.assertLeftToRight(password)
     }
 }

@@ -33,8 +33,8 @@ data class SettingsUiState(
      * session-only file (nothing is stored for it).
      */
     val biometricShown: Boolean = true,
-    /** False for a session-only file, which has no backups. */
-    val backupsShown: Boolean = true,
+    /** True for a file opened from another app for this session, which has no backups. */
+    val sessionOnly: Boolean = false,
 )
 
 /**
@@ -72,7 +72,7 @@ class SettingsViewModel(
         mutable.value = SettingsUiState(
             unlocked.sessionName ?: fileName(), biometric.status(unlocked.location), isFile = unlocked.backup == null, applying = inFlight > 0,
             biometricShown = biometric.canSeal(unlocked),
-            backupsShown = !unlocked.sessionOnly,
+            sessionOnly = unlocked.sessionOnly,
         )
     }
 
@@ -116,7 +116,7 @@ class SettingsViewModel(
         }
     }
 
-    /** Turns biometric unlock on (after [confirm]) or off for the open remembered file. */
+    /** Turns biometric unlock on (after [confirm]) or off for the open vault's file. */
     fun setBiometric(on: Boolean, confirm: suspend (CryptoHandle) -> Confirmation) {
         val unlocked = sessions.current.value?.takeIf { it.target == VaultTarget.REMEMBERED } ?: return
         applying {

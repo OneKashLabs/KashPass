@@ -60,7 +60,10 @@ private fun InfoTooltip(title: String, text: String, anchor: @Composable (show: 
     TooltipBox(
         positionProvider = TooltipDefaults.rememberRichTooltipPositionProvider(),
         tooltip = {
-            RichTooltip(title = { Text(title) }) { Text(text) }
+            RichTooltip(title = { Text(title) }) {
+                ProtectWindow()
+                Text(text)
+            }
         },
         state = tooltip,
     ) {

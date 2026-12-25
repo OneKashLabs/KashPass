@@ -49,8 +49,8 @@ fun BrowseRoute(
     fileName: () -> String = { "" },
     /** Opens the picker for Save as new file; the activity's root host runs it. */
     onSaveAsNewFile: () -> Unit = {},
-    /** The remembered vault that Save as new file puts a copy in place of, or null. */
-    saveAsNewReplaces: () -> String? = { null },
+    /** True while the vault list is full, so a new file's copy isn't opened. */
+    saveAsNewStays: Boolean = false,
     /** Entry ids whose one-time code a save just set up; each opens its sheet with a banner. */
     codeSetUp: Flow<String> = emptyFlow(),
     listPosition: ListPosition = rememberListPosition(),
@@ -103,7 +103,7 @@ fun BrowseRoute(
         onConfirmCopy = vm::confirmCopy,
         onCancelCopy = vm::cancelCopy,
         onSaveAsNewFile = onSaveAsNewFile,
-        saveAsNewReplaces = saveAsNewReplaces(),
+        saveAsNewStays = saveAsNewStays,
         onCloseBackup = vm::closeBackup,
         onAcceptOlderFile = vm::acceptOlderFile,
         onDismissBytesAfterEnd = vm::dismissBytesAfterEnd,
@@ -119,6 +119,9 @@ fun BrowseRoute(
         onTogglePrevious = vm::togglePrevious,
         onTogglePreviousReveal = vm::togglePreviousReveal,
         onCopyPrevious = vm::copyPrevious,
+        onOpenAttachment = vm::openAttachment,
+        onCloseAttachment = vm::closeAttachment,
+        onCopyAttachment = vm::copyAttachment,
         // Read when an entry opens; the setting rarely changes while a sheet is open.
         manualTime = remember(current.openEntry?.id) { AutomaticTime.isOff(context) },
         listPosition = listPosition,

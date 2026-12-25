@@ -20,6 +20,9 @@ class FakeUnlockKeyStore : UnlockKeyStore {
     /** When true, a confirmed seal fails as the Keystore does without a usable auth token. */
     var failSeal = false
 
+    /** Runs in [seal] before the confirm, while the platform makes the key. */
+    var beforeConfirm: () -> Unit = {}
+
     private val secrets = mutableMapOf<String, ByteArray>()
     private val invalidated = mutableSetOf<String>()
     private val damaged = mutableSetOf<String>()
@@ -62,6 +65,7 @@ class FakeUnlockKeyStore : UnlockKeyStore {
         invalidated -= location
         damaged -= location
         unrecoverable -= location
+        beforeConfirm()
         when (val c = confirm(CryptoHandle(Unit))) {
             Confirmation.Confirmed -> if (failSeal) SealResult.Failed else {
                 secrets[location] = secret.copyOf()

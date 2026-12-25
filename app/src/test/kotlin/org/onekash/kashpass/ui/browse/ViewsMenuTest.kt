@@ -1,7 +1,6 @@
 package org.onekash.kashpass.ui.browse
 
 import android.view.WindowManager
-import android.view.inspector.WindowInspector
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -55,6 +54,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.onekash.kashpass.testing.TouchModeRule
+import org.onekash.kashpass.testing.assertOpenedWindowProtected
+import org.onekash.kashpass.testing.openedWindow
+import org.onekash.kashpass.ui.components.BelowTitle
 import org.onekash.kashpass.ui.theme.KashPassTheme
 import org.onekash.kashpass.vault.index.MenuItem
 import org.onekash.kashpass.vault.index.VaultView
@@ -195,8 +197,7 @@ class ViewsMenuTest {
         show(listOf(all, group("Mail")))
         // The popup's window gets a touch outside it as ACTION_OUTSIDE.
         rule.runOnUiThread {
-            val popup = WindowInspector.getGlobalWindowViews().single { (it.layoutParams as WindowManager.LayoutParams).type != WindowManager.LayoutParams.TYPE_BASE_APPLICATION }
-            popup.dispatchTouchEvent(android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_OUTSIDE, 0f, 0f, 0))
+            openedWindow().dispatchTouchEvent(android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_OUTSIDE, 0f, 0f, 0))
         }
         rule.waitForIdle()
         menu.assertDoesNotExist()
@@ -207,9 +208,7 @@ class ViewsMenuTest {
     fun `the menu's window is secure`() {
         show(many)
         rule.waitForIdle()
-        val windows = WindowInspector.getGlobalWindowViews().map { it.layoutParams as WindowManager.LayoutParams }
-        val popup = windows.single { it.type != WindowManager.LayoutParams.TYPE_BASE_APPLICATION }
-        assertTrue(popup.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        assertTrue((openedWindow().layoutParams as WindowManager.LayoutParams).flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
     }
 
     private fun state(menu: List<MenuItem>) = BrowseUiState(
@@ -384,4 +383,11 @@ class ViewsMenuTest {
     @Config(qualifiers = "w360dp-h740dp")
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun `a long name is cut before its count and the gear at twice the font size`() = assertCountBesideLongName(2f)
+
+    @Test
+    fun `only accessibility tools can read the views menu`() {
+        show(many)
+        rule.waitForIdle()
+        assertOpenedWindowProtected()
+    }
 }

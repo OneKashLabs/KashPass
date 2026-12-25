@@ -35,6 +35,7 @@ import org.onekash.kashpass.ui.components.CenteredSheetLayout
 import org.onekash.kashpass.ui.components.KASH_TAG
 import org.onekash.kashpass.ui.components.KashArt
 import org.onekash.kashpass.ui.components.KashPose
+import org.onekash.kashpass.ui.components.ProtectWindow
 import org.onekash.kashpass.ui.components.RisingRows
 import org.onekash.kashpass.ui.components.SheetRowSpec
 import org.onekash.kashpass.ui.components.rememberHeroMotionEnabled
@@ -70,6 +71,7 @@ fun AboutSheet(
         // The sheet is its own window; SecureOn sets FLAG_SECURE on it whatever the activity sets.
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
+        ProtectWindow()
         AboutContent(version, onOpenLink, rowsPlayed, onRowsPlayed)
     }
 }

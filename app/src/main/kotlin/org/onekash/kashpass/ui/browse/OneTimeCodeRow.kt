@@ -28,6 +28,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -91,7 +92,9 @@ fun OneTimeCodeRow(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.Center) {
                 Text(
                     CodeClock.display(state.code, revealed),
-                    style = MaterialTheme.typography.headlineMedium,
+                    // Digits alone take the layout's direction, which swaps the two halves in a
+                    // right-to-left one. EntrySheetTest pins it.
+                    style = MaterialTheme.typography.headlineMedium.copy(textDirection = TextDirection.Ltr),
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.align(Alignment.CenterVertically),
                 )

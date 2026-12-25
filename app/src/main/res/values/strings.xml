@@ -6,7 +6,6 @@
     <string name="lock_no_vault">No vault yet</string>
     <string name="lock_locked">Locked</string>
     <string name="lock_choose_vault">Choose vault file</string>
-    <string name="lock_choose_different">Choose a different file</string>
     <string name="lock_password_label">Vault password</string>
     <string name="lock_show_password">Show password</string>
     <string name="lock_hide_password">Hide password</string>
@@ -26,6 +25,20 @@
     <string name="error_damaged_repair">This vault file is damaged. KeePass 2 on a computer can recover what\'s readable: open any database, then File, Import..., KeePass KDBX (2.x) (Repair Mode).</string>
     <string name="error_damaged">This file is corrupted or isn\'t a KeePass vault.</string>
     <string name="error_not_enough_memory">This vault needs more memory than this device allows.</string>
+    <string name="vault_sheet_switch">Switch vault</string>
+    <string name="vault_sheet_open_another">Open another vault</string>
+    <string name="vault_sheet_full">Remove a vault first</string>
+    <string name="vault_sheet_swipe_first">Swipe a vault to remove it first</string>
+    <string name="vault_sheet_remove_row">Remove %1$s</string>
+    <string name="vault_sheet_remove_question">Remove %1$s and all its backups from KashPass?</string>
+    <string name="vault_sheet_remove_unverified">The last save to %1$s may not have finished. Remove it and all its backups?</string>
+    <string name="vault_sheet_remove">Remove</string>
+    <string name="vault_sheet_remove_waiting">Waiting for a save to finish.</string>
+    <string name="vault_sheet_remove_failed">Couldn\'t remove it. Try again.</string>
+    <string name="vault_sheet_last_opened">Last opened: %1$s</string>
+    <string name="vault_sheet_last_opened_unknown">Last opened: unknown</string>
+    <string name="error_vault_list_full">KashPass keeps three vaults. Tap the file name, then swipe a vault to remove it. The vault shown here can\'t be removed until you switch to another.</string>
+    <string name="error_no_picker">No app on this device can choose a file.</string>
     <string name="error_choose_failed">KashPass couldn\'t get access to that file.</string>
     <string name="error_not_found">KashPass can\'t find this file. It may have been moved, renamed or deleted.</string>
     <string name="error_permission_revoked">KashPass no longer has access to this file.</string>
@@ -150,7 +163,10 @@
     <string name="entry_previous_until">Until %1$s</string>
     <string name="entry_previous_spoken">previous password until %1$s</string>
     <string name="entry_attachments">Attachments</string>
-    <string name="entry_attachment_later">Can\'t be opened in KashPass</string>
+    <string name="attachment_not_opened">Can\'t be opened in KashPass</string>
+    <string name="attachment_too_large">Too large to open in KashPass</string>
+    <string name="attachment_empty">This file is empty.</string>
+    <string name="attachment_too_long_to_copy">Too long to copy.</string>
     <string name="field_title">Title</string>
     <string name="editor_title_new">New entry</string>
     <string name="editor_title_edit">Edit entry</string>
@@ -319,6 +335,7 @@
     <string name="copy_saved">Saved a copy as %1$s</string>
     <string name="copy_saved_unnamed">Saved a copy</string>
     <string name="copy_failed">The copy wasn\'t saved. Delete the file it left?</string>
+    <string name="copy_not_saved">The copy wasn\'t saved.</string>
     <string name="copy_refused">Not saved: KashPass writes a copy only to a new, empty file.</string>
     <string name="copy_done">OK</string>
     <string name="copy_delete">Delete it</string>
@@ -331,7 +348,7 @@
     <string name="backups_delete">Delete backup from %1$s</string>
     <string name="backups_deleted">Backup deleted</string>
     <string name="backups_delete_failed">Couldn\'t delete the backup. Try again.</string>
-    <string name="backups_info_newest">KashPass always keeps the newest copy, so it can\'t be deleted. It\'s used if the vault file can\'t be opened.</string>
+    <string name="backups_info_newest">KashPass keeps the newest copy until you remove the vault, so it can\'t be deleted here. It\'s used if the vault file can\'t be opened.</string>
     <string name="backup_damaged">This backup is corrupted.</string>
     <string name="backup_slow_kdf">This backup takes much longer to unlock than the file.</string>
     <string name="backups_open_failed">This backup couldn\'t be opened.</string>
@@ -347,7 +364,8 @@
     <string name="banner_close_backup">Close backup</string>
     <string name="banner_save_as_new">Save as new file</string>
     <string name="banner_save_as_new_hint">To make changes, save it as a new file.</string>
-    <string name="banner_save_as_new_replaces">Saves an editable copy and makes it your vault in place of %1$s.</string>
+    <string name="banner_save_as_new_stays">Saves an editable copy. To open it here, remove a vault first.</string>
+    <string name="copy_saved_list_full">Saved. To open it here, remove a vault first.</string>
     <string name="backup_file_name">%1$s (backup %2$s).kdbx</string>
     <string name="lock_open_last_copy">Open backup from %1$s</string>
     <string name="lock_use_password">Use password</string>
@@ -388,9 +406,8 @@
     <string name="settings_biometric_failed">Couldn\'t turn on biometric unlock. Try again.</string>
     <string name="settings_backup_read_only">Not available while a backup is open.</string>
     <string name="settings_open_device_settings">Open device settings</string>
-    <string name="settings_choose_file">Open another vault</string>
     <string name="about_title">About KashPass</string>
-    <string name="about_tagline">Android companion for your KeePass vaults. Secure access, no internet.</string>
+    <string name="about_tagline">Opens and edits your KeePass vaults. No internet access.</string>
     <string name="about_version">Version %1$s</string>
     <string name="about_source">Source code</string>
     <string name="about_source_detail">On GitHub</string>
@@ -407,9 +424,9 @@
     <string name="notice_slow_kdf">This file\'s unlock settings changed. Lock and unlock to review them.</string>
     <string name="copy_no_picker">No app on this device can create the copy.</string>
     <string name="lock_finishing_save">Finishing the save…</string>
-    <string name="lock_change_not_saved">Your last change wasn\'t saved.</string>
-    <string name="lock_change_maybe_not_saved">Your last change may not have been saved.</string>
-    <string name="lock_cut_off_save">Your last change on this device wasn\'t saved.</string>
+    <string name="lock_change_not_saved">Your last change to %1$s wasn\'t saved.</string>
+    <string name="lock_change_maybe_not_saved">Your last change to %1$s may not have been saved.</string>
+    <string name="lock_cut_off_save">Your last change to %1$s on this device may not have been saved.</string>
     <string name="lock_backup_mode">Opening the backup from %1$s. Use the vault password from that time.</string>
     <string name="lock_backup_cancel">Cancel</string>
     <string name="copy_name">%1$s (device %2$s).kdbx</string>
@@ -465,16 +482,20 @@
         <item quantity="one">Removes %d older copy. Can\'t be undone.</item>
         <item quantity="other">Removes %d older copies. Can\'t be undone.</item>
     </plurals>
+    <plurals name="settings_keep_removes_all">
+        <item quantity="one">Removes %d older copy, including other vaults\'. Can\'t be undone.</item>
+        <item quantity="other">Removes %d older copies, including other vaults\'. Can\'t be undone.</item>
+    </plurals>
     <string name="settings_keep_remove">Remove</string>
+    <string name="settings_keep_failed">Couldn\'t change the number of copies. Try again.</string>
     <string name="settings_pinned">You can remove copies once KashPass finishes saving.</string>
     <string name="info_about">About %1$s</string>
     <string name="settings_info_biometric">Unlock this file with biometrics instead of the vault password.</string>
-    <string name="settings_info_keep">A copy is kept for every change. Older ones beyond this number are removed.</string>
+    <string name="settings_info_keep">A copy is kept for every change. Older ones beyond this number are removed. The number applies to each of your vaults.</string>
     <string name="lock_opened_from_app">Opened from another app, read-only. Make it your vault to edit and save.</string>
     <string name="lock_make_it_your_vault">Make it your vault</string>
-    <string name="lock_opened_replaces">Making it your vault replaces %1$s.</string>
-    <string name="lock_offered_file">Another app sent this file. Opening it makes it your vault in place of %1$s.</string>
-    <string name="lock_offered_first_file">Another app sent this file. Opening it makes it your vault.</string>
+    <string name="lock_offered_listed">Another app sent this file. It\'s already one of your vaults.</string>
+    <string name="lock_offered_file">Another app sent this file. Opening it makes it your vault.</string>
     <string name="lock_open_this_file">Open this file</string>
     <string name="lock_incoming_cancel">Cancel</string>
     <string name="banner_provider_read_only">This file\'s app allows reading only.</string>

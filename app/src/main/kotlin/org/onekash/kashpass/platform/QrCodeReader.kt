@@ -32,9 +32,11 @@ sealed interface ImageScan {
  * Decodes QR codes in memory: camera frames (their luma plane) and images the user chose. Each
  * frame or image is tried as it is and inverted, for light codes on dark screens: first with a
  * black level per area, for uneven light, then with one for the whole image, for a screen's pixel
- * grid and low contrast. An image with transparent pixels is tried over white, then over black.
+ * grid and low contrast. ZXing misses a few clear codes one way up and reads them the other way, so
+ * an image is also tried upside down; for the camera the next frame is another try. An image with
+ * transparent pixels is tried over white, then over black.
  * Nothing is written to storage. [QrCodeReaderTest] covers frames, inverted frames, a pixel grid,
- * noise and images.
+ * noise and images; [QrCodeReaderProperties] covers random setup links.
  */
 object QrCodeReader {
 
@@ -59,7 +61,7 @@ object QrCodeReader {
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         try {
-            if (pixels.all { it ushr 24 == 0xFF }) return decode(RGBLuminanceSource(bitmap.width, bitmap.height, pixels))
+            if (pixels.all { it ushr 24 == 0xFF }) return decodePixels(pixels, bitmap)
             val blended = IntArray(pixels.size)
             try {
                 return over(pixels, blended, 0xFF, bitmap) ?: over(pixels, blended, 0x00, bitmap)
@@ -74,7 +76,15 @@ object QrCodeReader {
     // Decodes [pixels] blended over the grey level [background], written into [out].
     private fun over(pixels: IntArray, out: IntArray, background: Int, bitmap: Bitmap): String? {
         for (i in pixels.indices) out[i] = blend(pixels[i], background)
-        return decode(RGBLuminanceSource(bitmap.width, bitmap.height, out))
+        return decodePixels(out, bitmap)
+    }
+
+    // Decodes opaque [pixels] of [bitmap]'s size as they are, then upside down; reverses them in
+    // place for that.
+    private fun decodePixels(pixels: IntArray, bitmap: Bitmap): String? {
+        decode(RGBLuminanceSource(bitmap.width, bitmap.height, pixels))?.let { return it }
+        pixels.reverse()
+        return decode(RGBLuminanceSource(bitmap.width, bitmap.height, pixels))
     }
 
     /**

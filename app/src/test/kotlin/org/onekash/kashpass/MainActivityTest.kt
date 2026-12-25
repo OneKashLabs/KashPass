@@ -15,6 +15,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.onekash.kashpass.testing.assertProtected
 import org.onekash.kashpass.testing.grantOverlayPermission
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -31,6 +32,16 @@ class MainActivityTest {
 
         val flags = activity.window.attributes.flags
         assertTrue(flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+    }
+
+    @Test
+    fun `the window is hidden from services that are not accessibility tools, from onCreate on`() {
+        grantOverlayPermission()
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        assertTrue(controller.get().window.decorView.isAccessibilityDataSensitive)
+        controller.start().resume().visible()
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertProtected(controller.get().window.decorView)
     }
 
     @Test
@@ -152,18 +163,15 @@ class MainActivityTest {
     }
 
     @Test
-    fun `Save as new file names the remembered vault it replaces only for a session-only file`() = kotlinx.coroutines.runBlocking<Unit> {
+    fun `a session-only file shows its own name, the remembered vault its listed one`() = kotlinx.coroutines.runBlocking<Unit> {
         val files = org.onekash.kashpass.testing.FakeVaultFiles()
         val bytes = org.onekash.kashpass.vault.testing.TestVaults.bytes(aesRounds = 1_000UL)
         val shared = org.onekash.kashpass.vault.testing.TestVaults.unlock(bytes, access = org.onekash.kashpass.vault.doc.FileAccess.SESSION_ONLY)
         val opened = org.onekash.kashpass.vault.testing.TestVaults.unlock(bytes)
         val sessionOnly = org.onekash.kashpass.session.Unlocked("content://other.app/files/shared.kdbx", shared.session, shared.kdf, false, sessionName = "Shared.kdbx")
         val remembered = org.onekash.kashpass.session.Unlocked("content://drive/document/doc1", opened.session, opened.kdf, false)
-        assertNull("no vault is remembered", savedCopyReplaces(sessionOnly, files))
+        assertEquals("Shared.kdbx", shownFileName(sessionOnly, files))
         files.vault = org.onekash.kashpass.platform.RememberedVault("content://drive/document/doc1", "Passwords.kdbx")
-        assertEquals("Passwords.kdbx", savedCopyReplaces(sessionOnly, files))
-        assertNull(savedCopyReplaces(remembered, files))
-        assertNull(savedCopyReplaces(null, files))
         assertEquals("Shared.kdbx", shownFileName(sessionOnly, files))
         assertEquals("Passwords.kdbx", shownFileName(remembered, files))
     }

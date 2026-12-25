@@ -466,11 +466,12 @@ class SaveCoordinator(
      * from the saver is [CopyResult.Failed].
      */
     suspend fun saveCopy(copyLocation: String): CopyResult? {
+        unfinishedCopy = null
         counted {
             val prepared = lastProblem?.prepared ?: return null
             if (sessions.current.value == null || sessions.current.value === locking) return null
             // Tracked, so a lock cancels it: the copy holds the vault's key while it verifies.
-            val job = scope.async { saver.saveCopy(prepared, copyLocation) }
+            val job = scope.async { copyInto(copyLocation) { saver.saveCopy(prepared, copyLocation) } }
             track(job)
             resolvingState.value = true
             return try {
@@ -485,8 +486,30 @@ class SaveCoordinator(
         }
     }
 
-    /** Deletes a copy file that was left empty, when its provider allows. */
-    suspend fun deleteCopy(copyLocation: String): DeleteResult = counted { storage?.delete(copyLocation) ?: DeleteResult.UNSUPPORTED }
+    // The last copy's file when it was empty as that copy began and the copy didn't succeed: what
+    // it holds is from that copy.
+    @Volatile
+    private var unfinishedCopy: String? = null
+
+    private suspend fun isEmpty(location: String) = (storage?.readPrefix(location, 1) as? ReadResult.Bytes)?.bytes?.isEmpty() == true
+
+    // Runs [copy] into the file at [location].
+    private suspend fun copyInto(location: String, copy: suspend () -> CopyResult): CopyResult {
+        if (isEmpty(location)) unfinishedCopy = location
+        return copy().also { if (it is CopyResult.Saved) unfinishedCopy = null }
+    }
+
+    /**
+     * Returns true when the file at [copyLocation] is empty or holds only what the last copy
+     * wrote before it failed, so deleting it loses nothing. The create-document picker can also
+     * return a file that was there before, such as another vault.
+     */
+    suspend fun leftByCopy(copyLocation: String): Boolean = copyLocation == unfinishedCopy || isEmpty(copyLocation)
+
+    /** Deletes a file a copy left behind ([leftByCopy]), when its provider allows. */
+    suspend fun deleteCopy(copyLocation: String): DeleteResult = counted {
+        if (leftByCopy(copyLocation)) storage?.delete(copyLocation) ?: DeleteResult.UNSUPPORTED else DeleteResult.UNSUPPORTED
+    }
 
     /**
      * Drops the unsaved change and opens the file as it is on disk, with the session's key, once
@@ -626,6 +649,7 @@ class SaveCoordinator(
     }
 
     private suspend fun backupAsNewFile(copyLocation: String): SaveBackupResult? {
+        unfinishedCopy = null
         val unlocked = sessions.current.value ?: return null
         val backup = unlocked.backup
         val opened = unlocked.session.opened
@@ -643,7 +667,7 @@ class SaveCoordinator(
         if (backup == null && Sha256.hex(bytes) != (opened.baseline as? OpenedVault.Baseline.Known)?.sha256) {
             return SaveBackupResult.FileChanged
         }
-        val job = scope.async { saver.saveBackupCopy(bytes, opened, copyLocation) }
+        val job = scope.async { copyInto(copyLocation) { saver.saveBackupCopy(bytes, opened, copyLocation) } }
         track(job)
         return when (val copied = job.await()) {
             is CopyResult.Saved -> SaveBackupResult.Saved(copied.displayName)
@@ -667,6 +691,7 @@ class SaveCoordinator(
                 sessions.replace(unlocked, opened.session, opened.kdf, backup = null, olderThan = opened.olderThan, fileNewest = opened.fileNewest, bytesAfterEnd = opened.bytesAfterEnd)
             } else {
                 sessions.lock()
+                dropResults()
             }
             return opened
         }
@@ -701,8 +726,12 @@ class SaveCoordinator(
         running.value.forEach { it.cancel() }
         openerCalls.value.forEach { it.cancel(LockCancellation()) }
         lockWaiting = false
+        dropResults()
+    }
+
+    // A finished job keeps its result, and with it the document and key: drop both.
+    private fun dropResults() {
         problemState.value = null
-        // A finished job keeps its result, and with it the document and key: drop both.
         latest = null
         retrying = null
         lastCommit = null

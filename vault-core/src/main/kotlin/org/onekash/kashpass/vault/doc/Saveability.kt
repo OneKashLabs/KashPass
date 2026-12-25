@@ -63,10 +63,10 @@ enum class ReadOnlyReason {
  * backup's own read-only reason is the one shown; the access stays for the file.
  */
 enum class FileAccess {
-    /** The remembered vault with a read and write grant: saveable unless its content says not. */
+    /** A listed vault with a read and write grant: saveable unless its content says not. */
     READ_WRITE,
 
-    /** The remembered vault whose provider granted reading only. */
+    /** A listed vault whose provider granted reading only. */
     PROVIDER_READ_ONLY,
 
     /**

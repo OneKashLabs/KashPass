@@ -5,6 +5,7 @@ import org.onekash.kashpass.vault.doc.DecodeFailure
 import org.onekash.kashpass.vault.header.UnsupportedReason
 import org.onekash.kashpass.vault.open.LastCopyReason
 import org.onekash.kashpass.vault.policy.KdfRejection
+import org.onekash.kashpass.platform.MAX_VAULTS
 import org.onekash.kashpass.session.TurnOffReason
 import org.onekash.kashpass.vault.policy.SlowKdf
 import org.onekash.kashpass.vault.storage.StorageFailure
@@ -15,6 +16,8 @@ import org.onekash.kashpass.vault.storage.StorageFailure
  */
 data class LockUiState(
     val vaultName: String? = null,
+    /** The location of the file [vaultName] names; null before the first pick. */
+    val vaultLocation: String? = null,
     val checking: Boolean = false,
     val showPasswordField: Boolean = false,
     val unlocking: Boolean = false,
@@ -50,22 +53,24 @@ data class LockUiState(
     val keyFileName: String? = null,
     /** [vaultName] is a file another app handed over; it opens read-only for this session. */
     val openedFromApp: Boolean = false,
-    /**
-     * The remembered vault's name while an [openedFromApp] file shows; null when none is
-     * remembered.
-     */
-    val openedInPlaceOf: String? = null,
     /** [vaultName] is a file another app handed over; it shows until Open this file or Cancel. */
     val offered: Boolean = false,
-    /** The remembered vault's name while an [offered] file shows; null when none is remembered. */
-    val offeredInPlaceOf: String? = null,
+    /** The [offered] file is a listed vault; Open this file switches to it. */
+    val offeredListed: Boolean = false,
+    /** The [offered] file can't be opened until a vault is removed ([MAX_VAULTS]). */
+    val offeredBlocked: Boolean = false,
+    /**
+     * A picked or handed-over file waits for its provider; the current vault can be switched back
+     * to.
+     */
+    val fileWaiting: Boolean = false,
     /**
      * Biometric unlock was set up with a key file and no key file chip shows; the screen says to
      * add the key file.
      */
     val keyFileNeeded: Boolean = false,
     /**
-     * The last unlock of the remembered vault used a key file; with no chip, the wrong-password
+     * The last unlock of the current vault used a key file; with no chip, the wrong-password
      * error says to add the key file again.
      */
     val keyFileUnlockedBefore: Boolean = false,
@@ -102,6 +107,12 @@ sealed interface LockMessage {
     data object BackupDamaged : LockMessage
     data object NotEnoughMemory : LockMessage
     data object ChooseFailed : LockMessage
+
+    /** The phone has no app to choose a file with. */
+    data object NoPicker : LockMessage
+
+    /** The picked file isn't listed and KashPass lists no more vaults ([MAX_VAULTS]). */
+    data object ListFull : LockMessage
     data class Unsupported(val reason: UnsupportedReason) : LockMessage
     data class Refused(val rejection: KdfRejection) : LockMessage
     data class Unreadable(val cause: StorageFailure) : LockMessage

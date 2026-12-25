@@ -1,6 +1,7 @@
 package org.onekash.kashpass.vault.testing
 
 import java.time.Instant
+import kotlinx.coroutines.CompletableDeferred
 import org.onekash.kashpass.vault.backup.BackupDeletion
 import org.onekash.kashpass.vault.backup.BackupInfo
 import org.onekash.kashpass.vault.backup.BackupKind
@@ -39,7 +40,10 @@ class FakeBackupStore(var now: () -> Instant = Instant::now) : BackupStore {
     /** Locations whose copies nothing deletes, as while a save marker is pending. */
     var pinned: Set<String> = emptySet()
 
-    /** When true, every [delete] of an existing, deletable copy fails. */
+    /**
+     * When true, every [delete] of an existing, deletable copy fails, and so does every
+     * [deleteAll] of a location with copies.
+     */
     var failDeletes = false
 
     /** When true, every [add] fails. */
@@ -75,9 +79,18 @@ class FakeBackupStore(var now: () -> Instant = Instant::now) : BackupStore {
         return BackupResult.Added(info)
     }
 
-    override suspend fun keepNewest(location: String, count: Int): Int {
+    override suspend fun keepNewest(count: Int): Int {
         guard("keepNewest")
-        return trim(location, count)
+        return backups.keys.toList().sumOf { trim(it, count) }
+    }
+
+    /** When true, [otherCounts] can't list the other locations. */
+    var uncountable = false
+
+    override suspend fun otherCounts(location: String): List<Int>? {
+        guard("otherCounts")
+        if (uncountable) return null
+        return backups.filterKeys { it != location }.values.map { it.size }
     }
 
     private fun trim(location: String, count: Int, justAdded: String? = null): Int {
@@ -88,8 +101,13 @@ class FakeBackupStore(var now: () -> Instant = Instant::now) : BackupStore {
         return doomed.size
     }
 
+    /** When set, [delete] waits for it before it deletes. */
+    var deleteGate: CompletableDeferred<Unit>? = null
+
     override suspend fun delete(location: String, id: String): BackupDeletion {
         guard("delete")
+        started += "delete"
+        deleteGate?.await()
         val list = backups[location] ?: return BackupDeletion.NotFound
         val entry = list.firstOrNull { it.first.id == id } ?: return BackupDeletion.NotFound
         return when {
@@ -101,6 +119,21 @@ class FakeBackupStore(var now: () -> Instant = Instant::now) : BackupStore {
                 BackupDeletion.Deleted
             }
         }
+    }
+
+    /** When set, [deleteAll] waits for it before it deletes. */
+    var deleteAllGate: CompletableDeferred<Unit>? = null
+
+    /** The name of each gated call that started, in order. */
+    val started = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    override suspend fun deleteAll(location: String): Boolean {
+        guard("deleteAll")
+        started += "deleteAll"
+        deleteAllGate?.await()
+        if (failDeletes && !backups[location].isNullOrEmpty()) return false
+        backups.remove(location)
+        return true
     }
 
     override suspend fun list(location: String): List<BackupInfo> {

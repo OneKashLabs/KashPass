@@ -63,6 +63,7 @@ import org.onekash.kashpass.R
 import org.onekash.kashpass.ui.components.InfoButton
 import org.onekash.kashpass.ui.components.InfoChip
 import org.onekash.kashpass.ui.components.InlineConfirm
+import org.onekash.kashpass.ui.components.ProtectWindow
 import org.onekash.kashpass.ui.components.RevealedRow
 import org.onekash.kashpass.ui.components.SwipeRevealRow
 import org.onekash.kashpass.ui.components.rememberUndoWindow
@@ -87,6 +88,7 @@ fun BackupsRoute(vm: BackupsViewModel, onOpenWithPassword: (PasswordTarget) -> U
         // The sheet is its own window; SecureOn sets FLAG_SECURE on it whatever the activity sets.
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
+        ProtectWindow()
         BackupsScreen(
             current,
             onSelect = vm::select,
@@ -140,6 +142,7 @@ fun BackupsScreen(
             when (notice) {
                 BackupsNotice.PINNED -> R.string.settings_pinned
                 BackupsNotice.FAILED -> R.string.backups_delete_failed
+                BackupsNotice.KEEP_FAILED -> R.string.settings_keep_failed
             },
         )
         scope.launch { snackbar.showSnackbar(text, duration = SnackbarDuration.Short) }
@@ -241,11 +244,9 @@ private fun KeepRow(state: BackupsUiState, onKeep: (count: Int, confirmed: Int) 
     val asking = tapped ?: state.askKeep
     val enabled = state.canChangeBackups
     val keep = state.keep
-    val copies = state.items?.size ?: 0
-    fun removedFor(next: Int) = (copies - next).coerceAtLeast(0)
     val request: (Int) -> Unit = { wanted ->
         val next = BackupRetention.clamp(wanted)
-        val removed = if (next < keep) removedFor(next) else 0
+        val removed = if (next < keep) state.removedBy(next) else 0
         when {
             next == keep -> Unit
             removed > 0 -> tapped = next
@@ -291,11 +292,12 @@ private fun KeepRow(state: BackupsUiState, onKeep: (count: Int, confirmed: Int) 
         }
     }
     asking?.let { next ->
-        val removed = removedFor(next)
+        val removed = state.removedBy(next)
+        val fromOthers = state.others.any { it > next }
         InlineConfirm(
             modifier = Modifier.padding(start = 24.dp),
             // While a save is unverified no copy can go; the line says when it can.
-            text = if (state.pinned) stringResource(R.string.settings_pinned) else pluralStringResource(R.plurals.settings_keep_removes, removed, removed),
+            text = if (state.pinned) stringResource(R.string.settings_pinned) else pluralStringResource(if (fromOthers) R.plurals.settings_keep_removes_all else R.plurals.settings_keep_removes, removed, removed),
             action = stringResource(R.string.settings_keep_remove),
             enabled = !state.pinned && !state.applying,
             onCancel = {

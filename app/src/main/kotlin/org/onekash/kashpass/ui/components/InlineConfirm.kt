@@ -18,7 +18,7 @@ import org.onekash.kashpass.R
 
 /**
  * Shows a two-tap confirm in place of a dialog: [text], Cancel and [action], which is off unless
- * [enabled] and red when [destructive].
+ * [enabled] and red when [destructive]. Cancel is off unless [cancelEnabled].
  */
 @Composable
 fun InlineConfirm(
@@ -29,11 +29,12 @@ fun InlineConfirm(
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
     destructive: Boolean = true,
+    cancelEnabled: Boolean = true,
 ) {
     Column(modifier.fillMaxWidth().padding(end = 16.dp, bottom = 8.dp)) {
         Text(text, style = MaterialTheme.typography.bodyMedium)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = onCancel) { Text(stringResource(R.string.delete_cancel)) }
+            TextButton(onClick = onCancel, enabled = cancelEnabled) { Text(stringResource(R.string.delete_cancel)) }
             Button(
                 onClick = onConfirm,
                 enabled = enabled,

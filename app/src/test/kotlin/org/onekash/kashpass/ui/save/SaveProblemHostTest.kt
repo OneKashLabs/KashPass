@@ -1,5 +1,10 @@
 package org.onekash.kashpass.ui.save
 
+import androidx.compose.runtime.LaunchedEffect
+import org.onekash.kashpass.vault.save.CopyResult
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import android.net.Uri
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -56,6 +61,7 @@ class SaveProblemHostTest {
     private val opener = FakeVaultOpener()
     private val coordinator = SaveCoordinator(sessions, saver, opener, CoroutineScope(SupervisorJob() + Dispatchers.IO), storage)
     private val messages = mutableListOf<String>()
+    private val copies = CopyReports(sessions)
     private var editorClosed = 0
 
     // Records the picker launch; the test delivers the result later, as the system does.
@@ -69,10 +75,14 @@ class SaveProblemHostTest {
         override val activityResultRegistry = registry
     }
 
+    // False takes the host out, as a rotation does with the old activity's content.
+    private var hosted by mutableStateOf(true)
+
     private fun show(fileName: () -> String = { "Passwords.kdbx" }) = rule.setContent {
         CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+            LaunchedEffect(Unit) { copies.messages.collect { messages += it } }
             KashPassTheme {
-                SaveProblemHost(coordinator, fileName(), onEditsDropped = { editorClosed++ }, onMessage = { messages += it })
+                if (hosted) SaveProblemHost(coordinator, copies, fileName(), onEditsDropped = { editorClosed++ }, onMessage = { messages += it })
             }
         }
     }
@@ -103,10 +113,27 @@ class SaveProblemHostTest {
         rule.onNodeWithText("Save as copy").performClick()
         val copy = storage.createDocument("Passwords (phone).kdbx")
         rule.runOnIdle { registry.dispatchResult(pending!!, android.app.Activity.RESULT_OK, android.content.Intent().setData(Uri.parse(copy))) }
-        rule.waitUntil(5_000) { messages.isNotEmpty() }
+        awaitMain { messages.isNotEmpty() }
         assertEquals(listOf("Saved a copy as copy.kdbx"), messages)
         assertEquals(1, editorClosed)
         rule.onNodeWithText("Save as copy").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a copy that fails while the screen is rebuilt offers to delete the empty file`() {
+        conflict()
+        saver.copyResult = { CopyResult.Failed(it) }
+        show()
+        rule.onNodeWithText("Save as copy").performClick()
+        val copy = storage.createDocument("Passwords (phone).kdbx")
+        saver.hold()
+        rule.runOnIdle { registry.dispatchResult(pending!!, android.app.Activity.RESULT_OK, android.content.Intent().setData(Uri.parse(copy))) }
+        rule.waitUntil(5_000) { coordinator.busy.value }
+        rule.runOnIdle { hosted = false }
+        rule.runOnIdle { hosted = true }
+        rule.waitForIdle()
+        saver.release()
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("The copy wasn't saved. Delete the file it left?").assertExists() }.isSuccess }
     }
 
     @Test
@@ -133,7 +160,7 @@ class SaveProblemHostTest {
         opener.reopenResult = { org.onekash.kashpass.vault.open.OpenResult.TooSlow(org.onekash.kashpass.vault.policy.SlowKdf(org.onekash.kashpass.vault.header.KdfSettings.AesKdf(100_000_000UL), 100, 166)) }
         show()
         rule.onNodeWithText("Reload and lose my edits").performClick()
-        rule.waitUntil(5_000) { messages.isNotEmpty() }
+        awaitMain { messages.isNotEmpty() }
         assertEquals(listOf("This file's unlock settings changed. Lock and unlock to review them."), messages)
         assertEquals("the edit is not dropped", 0, editorClosed)
     }
@@ -178,4 +205,7 @@ class SaveProblemHostTest {
         rule.onNode(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertExists()
         opener.release()
     }
+
+    // A copy resumes on the main thread, which the rule runs when it waits for idle.
+    private fun awaitMain(condition: () -> Boolean) = rule.waitUntil(5_000) { rule.waitForIdle(); condition() }
 }

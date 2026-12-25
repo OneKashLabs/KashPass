@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,9 +27,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.text.style.TextDirection
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.launch
+import org.onekash.kashpass.ui.components.ProtectWindow
 import org.onekash.kashpass.ui.format.BackupFormat
 import org.onekash.kashpass.ui.format.EntryTimes
 import org.onekash.kashpass.ui.format.Expiry
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
 import org.onekash.kashpass.R
+import org.onekash.kashpass.vault.index.AttachmentKind
 import org.onekash.kashpass.vault.index.EntryDetails
 import org.onekash.kashpass.vault.index.EntryField
 import org.onekash.kashpass.vault.index.FieldKind
@@ -74,7 +76,9 @@ private const val MASK = "••••••••"
  * current code and the snackbar messages. The one-time code key line comes after the other fields.
  * An entry whose one-time code fields give no code gets a [NoCodeLine] under its fields. While
  * [codeSetUpBanner] is true, a banner above the code row asks for a code on the site;
- * [onDismissCodeSetUp] hides it.
+ * [onDismissCodeSetUp] hides it. [attachments] says what each attachment holds, once read; a text
+ * one opens in the viewer ([AttachmentSheet]), which covers this sheet while [openAttachment] is
+ * set.
  * [EntrySheetTest] covers expiry, tags, the open button, references, the confirm, the code row and
  * the footer.
  */
@@ -105,6 +109,9 @@ fun EntrySheet(
     onToggleCodeReveal: () -> Unit = {},
     previous: PreviousPasswordsState? = null,
     previousActions: PreviousPasswordActions = PreviousPasswordActions(),
+    attachments: Map<String, AttachmentKind>? = null,
+    openAttachment: OpenAttachment? = null,
+    attachmentActions: AttachmentActions = AttachmentActions(),
 ) {
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -122,6 +129,7 @@ fun EntrySheet(
         // The sheet is its own window; SecureOn sets FLAG_SECURE on it whatever the activity sets.
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
+        ProtectWindow()
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
                 val title = details.title ?: stringResource(R.string.browse_untitled)
@@ -217,14 +225,16 @@ fun EntrySheet(
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                     )
-                    for (name in details.attachmentNames) AttachmentRow(name)
+                    for (name in details.attachmentNames) AttachmentRow(name, attachments?.get(name)) { attachmentActions.onOpen(name) }
                 }
                 TimesFooter(details, expiry, now, zone)
             }
-            // The sheet window covers the screen's snackbar host, so the sheet shows its own.
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+            // The sheet window covers the screen's snackbar host, so the sheet shows its own; the
+            // viewer does the same over this one.
+            if (openAttachment == null) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         }
     }
+    openAttachment?.let { AttachmentSheet(it, snackbar, attachmentActions) }
 }
 
 /**
@@ -256,7 +266,8 @@ internal fun FieldRow(
             if (value != null) {
                 Text(
                     text = if (masked) MASK else value.value.reveal(),
-                    style = MaterialTheme.typography.bodyLarge,
+                    // A value with no letters reads left to right in every layout.
+                    style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.ContentOrLtr),
                     fontFamily = if (maskable) FontFamily.Monospace else null,
                     // Otherwise a screen reader reads out eight bullets.
                     modifier = if (masked) Modifier.semantics { contentDescription = hidden } else Modifier,
@@ -310,25 +321,6 @@ private fun TimesFooter(details: EntryDetails, expiry: Expiry, now: Instant, zon
             .padding(horizontal = 24.dp, vertical = 4.dp)
             .semantics { contentDescription = spoken.joinToString(". ") },
     )
-}
-
-@Composable
-private fun AttachmentRow(name: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(painterResource(R.drawable.ic_attach_file), contentDescription = null, modifier = Modifier.size(20.dp))
-        Column {
-            Text(name, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                stringResource(R.string.entry_attachment_later),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
 }
 
 @Composable

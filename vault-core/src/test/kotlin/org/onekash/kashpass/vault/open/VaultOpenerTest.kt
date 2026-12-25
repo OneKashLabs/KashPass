@@ -258,8 +258,8 @@ class VaultOpenerTest {
         assertEquals(OpenResult.WrongPassword, open("keepass2-default-aeskdf.kdbx", charArrayOf('a', '\uD800')))
     }
 
-    private fun lowMemoryLanes(lanes: Long) = RawKdbx.parse(fixture("keepass2-argon2id.kdbx")).withKdf {
-        it.with("M", RawDictionary.UINT64, u64(8_192UL)).with("P", RawDictionary.UINT32, u32(lanes))
+    private fun lowMemoryLanes(lanes: Long, iterations: ULong = 2UL) = RawKdbx.parse(fixture("keepass2-argon2id.kdbx")).withKdf {
+        it.with("M", RawDictionary.UINT64, u64(8_192UL)).with("P", RawDictionary.UINT32, u32(lanes)).with("I", RawDictionary.UINT64, u64(iterations))
     }.toBytesWithHeaderHash()
 
     @Test
@@ -270,8 +270,9 @@ class VaultOpenerTest {
         assertEquals(OpenResult.NotEnoughMemory(), opener.open(LOC, pw()))
         assertEquals(0, derives.get())
         // 8 KiB stated on the most lanes: 128 GiB used, past any array. On a heap that passes the
-        // guard the key derivation refuses it before allocating; accepted as slow first.
-        storage.put(LOC, lowMemoryLanes(0xFF_FFFF))
+        // guard the key derivation refuses it before allocating; accepted as slow first, which
+        // 1,000 iterations are on any number of processors.
+        storage.put(LOC, lowMemoryLanes(0xFF_FFFF, iterations = 1_000UL))
         val slow = assertIs<OpenResult.TooSlow>(opener.open(LOC, pw())).slow
         maxMemory = 1L shl 40
         assertEquals(OpenResult.NotEnoughMemory(), opener.open(LOC, pw(), acceptedSlow = slow.kdf))

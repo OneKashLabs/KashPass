@@ -82,7 +82,7 @@ class SettingsViewModelTest {
         val state = vm.state.value!!
         assertEquals("Shared.kdbx", state.fileName)
         assertFalse(state.biometricShown)
-        assertFalse(state.backupsShown)
+        assertTrue(state.sessionOnly)
         vm.setBiometric(true) { Confirmation.Confirmed }
         advanceUntilIdle()
         assertEquals(org.onekash.kashpass.vault.storage.StoredKeyState.NONE, keys.state(TestVaults.LOCATION))

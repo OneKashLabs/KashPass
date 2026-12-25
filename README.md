@@ -20,7 +20,7 @@ APK signing certificate (SHA-256):<br>
 <td><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/01-vault.png" width="180" alt="The entry list, A to Z"></td>
 <td><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/02-no-internet.png" width="180" alt="The first screen, with Choose vault file"></td>
 <td><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/03-one-time-codes.png" width="180" alt="An entry with a one-time code"></td>
-<td><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/04-groups.png" width="180" alt="The menu of views and groups"></td>
+<td><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/04-vaults.png" width="180" alt="The list of three vaults"></td>
 </tr>
 <tr>
 <td><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/05-generate.png" width="180" alt="The password generator"></td>
@@ -41,8 +41,8 @@ APK signing certificate (SHA-256):<br>
 <td><img src="docs/screenshots/16-dark.png" width="180" alt="The entry list in the dark theme"></td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/17-dark-entry.png" width="180" alt="An entry in the dark theme"></td>
-<td><img src="docs/screenshots/18-settings.png" width="180" alt="Settings"></td>
+<td><img src="docs/screenshots/17-groups.png" width="180" alt="The menu of views and groups"></td>
+<td><img src="docs/screenshots/18-attachments.png" width="180" alt="A text attachment with recovery codes"></td>
 <td><img src="docs/screenshots/19-password.png" width="180" alt="Unlock with the vault password"></td>
 <td><img src="docs/screenshots/20-about.png" width="180" alt="About KashPass"></td>
 </tr>
@@ -117,6 +117,10 @@ test vectors for each primitive.
 - Opens KDBX 4.0 and 4.1 vaults with a password, a key file or both: AES-256 or ChaCha20, with
   AES-KDF, Argon2d or Argon2id.
 - Opens the file from Android's file picker or a file manager's Open with.
+- Keeps up to three vaults, one unlocked at a time. Tap Open another vault on the lock screen to add
+  one. With two or more, switch by tapping the file name there, or Switch vault in Settings.
+- Removes a vault from the list with a swipe, after asking. This deletes its backups on the phone,
+  never the vault file. To remove the current vault, switch to another first.
 - Unlocks with a fingerprint or face once you turn it on (Class 3 biometrics only).
 - Locks when the screen turns off, one minute after you leave, or when you tap Lock.
 
@@ -127,6 +131,8 @@ test vectors for each primitive.
   protected fields aren't searched.
 - Reveals and copies any field.
 - Lists an entry's previous passwords, each hidden until you tap its eye.
+- Opens text attachments up to 1 MB, such as recovery codes, keys and certificates, and copies those
+  up to 100,000 characters. Text means UTF-8, or UTF-16 with a byte order mark.
 - Marks each copy as sensitive and clears it after 30 seconds. If Android has stopped KashPass by
   then, it is cleared when KashPass next runs. If KashPass is in the background, the clear removes
   whatever the clipboard holds, including text from another app.
@@ -150,20 +156,23 @@ test vectors for each primitive.
 ## Protections
 
 - Refuses unsafe key-derivation settings.
-- Refuses a file whose key-derivation settings are weaker than when it last opened, a sign that
-  someone replaced it.
+- Refuses a file whose key-derivation settings are weaker than when it last opened. Someone may
+  have replaced it.
 - Never writes decrypted entries, passwords or key files to disk or logs.
 - Blocks screenshots, screen recording and other apps' overlays.
+- On Android 14 and later, hides its screens from accessibility services not declared as
+  accessibility tools. Any accessibility service can read and change the text field you are typing
+  in, including the vault password.
 - Autofill is off in KashPass, and the keyboard is asked not to learn password fields.
 
 ## What it doesn't do
 
-- Autofill.
+- Fill passwords in other apps (autofill).
 - Sync with WebDAV or other servers. KashPass has no internet access.
 - Create vaults. Use [KeePass 2](https://keepass.info/) for that.
 - Open KDBX 3 vaults.
-- Open attachments. They are kept when you save.
-- Counter-based (HOTP) and Steam codes.
+- Open attachments other than text, such as photos and PDFs. They are kept when you save.
+- Show counter-based (HOTP) or Steam codes.
 
 ## Security
 

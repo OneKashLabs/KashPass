@@ -3,7 +3,6 @@ package org.onekash.kashpass.ui.browse
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -20,9 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenuGroup
-import androidx.compose.material3.DropdownMenuPopup
-import androidx.compose.material3.DropdownMenuPopupPositionProvider
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,20 +28,16 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -57,15 +49,20 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.PopupProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import org.onekash.kashpass.R
+import org.onekash.kashpass.ui.components.BelowTitle
+import org.onekash.kashpass.ui.components.MENU_END_MARGIN
+import org.onekash.kashpass.ui.components.MENU_GAP
+import org.onekash.kashpass.ui.components.MENU_SECTION_LINE
+import org.onekash.kashpass.ui.components.MENU_SECTION_PADDING
+import org.onekash.kashpass.ui.components.MENU_SIDE_MARGIN
+import org.onekash.kashpass.ui.components.MenuPanel
+import org.onekash.kashpass.ui.components.ReportShown
+import org.onekash.kashpass.ui.components.menuRowHeight
+import org.onekash.kashpass.ui.components.menuStateText
+import org.onekash.kashpass.ui.components.menuWidth
 import org.onekash.kashpass.vault.index.MenuItem
 import org.onekash.kashpass.vault.index.VaultView
 
@@ -142,14 +139,8 @@ private fun Title(text: String, count: Int?, spoken: String, modifier: Modifier 
 private fun ViewsTitle(state: BrowseUiState, onSelectView: (VaultView) -> Unit, onOpenMenu: () -> Unit, onMenuShown: (Boolean) -> Unit) {
     var open by remember { mutableStateOf(false) }
     var bottom by remember { mutableStateOf(0f) }
-    if (open) {
-        val shown by rememberUpdatedState(onMenuShown)
-        DisposableEffect(Unit) {
-            shown(true)
-            onDispose { shown(false) }
-        }
-    }
-    val expanded = stringResource(if (open) R.string.browse_menu_expanded else R.string.browse_menu_collapsed)
+    ReportShown(open, onMenuShown)
+    val expanded = menuStateText(open)
     Box(Modifier.onGloballyPositioned { bottom = it.boundsInWindow().bottom }) {
         Title(
             state.selectedView.label(),
@@ -168,14 +159,9 @@ private fun ViewsTitle(state: BrowseUiState, onSelectView: (VaultView) -> Unit, 
         val bars = WindowInsets.systemBars
         val window = LocalWindowInfo.current.containerSize
         val room = with(density) {
-            (window.height - bars.getBottom(this) - bottom).toDp() - TITLE_GAP - BOTTOM_MARGIN
+            (window.height - bars.getBottom(this) - bottom).toDp() - MENU_GAP - MENU_END_MARGIN
         }
-        val sides = WindowInsets.safeDrawing
-        val direction = LocalLayoutDirection.current
-        val width = with(density) {
-            (window.width - sides.getLeft(this, direction) - sides.getRight(this, direction)).toDp() - SIDE_MARGIN * 2
-        }.coerceAtMost(MAX_WIDTH)
-        ViewsMenu(open, state.menu, state.selectedView, width, room, onDismiss = { open = false }) { view ->
+        ViewsMenu(open, state.menu, state.selectedView, menuWidth(), room, onDismiss = { open = false }) { view ->
             open = false
             onSelectView(view)
         }
@@ -198,56 +184,26 @@ internal fun ViewsMenu(
     onSelect: (VaultView) -> Unit,
 ) {
     val density = LocalDensity.current
-    DropdownMenuPopup(
-        expanded = open,
-        onDismissRequest = onDismiss,
-        modifier = Modifier.width(width),
-        popupPositionProvider = remember(density) { with(density) { BelowTitle(SIDE_MARGIN.roundToPx(), TITLE_GAP.roundToPx()) } },
-        // The menu is its own window; SecureOn sets FLAG_SECURE on it whatever the activity sets.
-        // Back closes it only while it is focusable.
-        properties = PopupProperties(focusable = true, securePolicy = SecureFlagPolicy.SecureOn),
-    ) {
+    val position = remember(density) { with(density) { BelowTitle(MENU_SIDE_MARGIN.roundToPx(), MENU_GAP.roundToPx()) } }
+    MenuPanel(open, width, position, onDismiss) {
         val sections = listOf(
             items.filter { it.groupName == null && it.view != VaultView.RecycleBin },
             items.filter { it.groupName != null },
             items.filter { it.view == VaultView.RecycleBin },
         ).filter { it.isNotEmpty() }
-        // A row holds one line of text in 12 dp of padding.
-        val rowHeight = maxOf(56.dp, with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() } + 24.dp)
+        val rowHeight = menuRowHeight()
         val rows = MenuRows(sections.map { it.size }, rowHeight, room)
         val start = rows.scrollTo(sections.flatten().indexOfFirst { it.view == selected })
         val scroll = rememberScrollState(with(LocalDensity.current) { start.roundToPx() })
-        // The second shape is the one Material changes to after a mouse leaves the panel.
-        val shape = MaterialTheme.shapes.large
-        DropdownMenuGroup(
-            shapes = MenuDefaults.groupShapes(shape, shape),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentPadding = PaddingValues(),
-        ) {
-            // A menu that fits takes its content's height, which rounds each part to pixels.
-            Column(Modifier.testTag(VIEWS_MENU_TAG).then(if (rows.fits) Modifier else Modifier.height(rows.height)).verticalScroll(scroll)) {
-                sections.forEachIndexed { i, section ->
-                    if (i > 0) HorizontalDivider(thickness = SECTION_LINE, color = MaterialTheme.colorScheme.outlineVariant)
-                    Column(Modifier.padding(vertical = SECTION_PADDING)) {
-                        section.forEachIndexed { at, item -> ViewRow(item, item.view == selected, at, section.size, Modifier.height(rowHeight), onSelect) }
-                    }
+        // A menu that fits takes its content's height, which rounds each part to pixels.
+        Column(Modifier.testTag(VIEWS_MENU_TAG).then(if (rows.fits) Modifier else Modifier.height(rows.height)).verticalScroll(scroll)) {
+            sections.forEachIndexed { i, section ->
+                if (i > 0) HorizontalDivider(thickness = MENU_SECTION_LINE, color = MaterialTheme.colorScheme.outlineVariant)
+                Column(Modifier.padding(vertical = MENU_SECTION_PADDING)) {
+                    section.forEachIndexed { at, item -> ViewRow(item, item.view == selected, at, section.size, Modifier.height(rowHeight), onSelect) }
                 }
             }
         }
-    }
-}
-
-/**
- * Puts the menu [gap] below the title and [margin] in from its start, both in pixels. Material's
- * own positions count a navigation bar at the left twice in a narrow window and put the menu under
- * it; [ViewsMenu]'s width and room already fit the window, so this one never moves the menu.
- */
-internal class BelowTitle(private val margin: Int, private val gap: Int) : DropdownMenuPopupPositionProvider {
-    override val transformOrigin = TransformOrigin(0.5f, 0f)
-
-    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
-        val x = if (layoutDirection == LayoutDirection.Ltr) anchorBounds.left + margin else anchorBounds.right - margin - popupContentSize.width
-        return IntOffset(x, anchorBounds.bottom + gap)
     }
 }
 
@@ -301,13 +257,13 @@ internal class MenuRows(sections: List<Int>, private val rowHeight: Dp, room: Dp
         var y = 0.dp
         middles = buildList {
             sections.forEachIndexed { i, count ->
-                if (i > 0) y += SECTION_LINE
-                y += SECTION_PADDING
+                if (i > 0) y += MENU_SECTION_LINE
+                y += MENU_SECTION_PADDING
                 repeat(count) {
                     add(y + rowHeight / 2)
                     y += rowHeight
                 }
-                y += SECTION_PADDING
+                y += MENU_SECTION_PADDING
             }
         }
         total = y
@@ -338,16 +294,6 @@ private fun VaultView.label(): String = when (this) {
 
 /** Tag of the menu's scrolling content, for tests. */
 internal const val VIEWS_MENU_TAG = "views_menu"
-
-private val SIDE_MARGIN = 12.dp
-private val TITLE_GAP = 6.dp
-private val BOTTOM_MARGIN = 48.dp
-
-// On a wide window the names stay near their counts.
-private val MAX_WIDTH = 480.dp
-
-private val SECTION_PADDING = 4.dp
-private val SECTION_LINE = 1.dp
 
 // Deeper groups are not indented further, so their names keep some width.
 private const val MAX_INDENT = 3

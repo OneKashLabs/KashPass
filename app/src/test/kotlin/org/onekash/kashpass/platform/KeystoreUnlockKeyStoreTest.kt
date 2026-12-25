@@ -85,4 +85,15 @@ class KeystoreUnlockKeyStoreTest {
         assertEquals(0, prompts)
         assertEquals(true, File(dir, "$hash.bin").isFile)
     }
+
+    @Test
+    fun `delete removes the sealed file when the Keystore can't delete the key`() {
+        val dir = temp.newFolder("delete")
+        val file = File(dir, "${org.onekash.kashpass.vault.backup.Sha256.ofLocation(loc)}.bin")
+        for (failure in listOf(java.security.KeyStoreException("busy"), IllegalStateException("Could not connect to Keystore service"))) {
+            file.writeBytes(byteArrayOf(1))
+            KeystoreUnlockKeyStore(dir, availability = { UnlockAvailability.READY }, keyStore = { fakeKeyStore(emptyMap(), deleteFailure = failure) }).delete(loc)
+            assertEquals("$failure", false, file.exists())
+        }
+    }
 }

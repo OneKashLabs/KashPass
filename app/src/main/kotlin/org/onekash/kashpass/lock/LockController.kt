@@ -12,9 +12,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.onekash.kashpass.session.LostChange
+import org.onekash.kashpass.session.LostSave
 import org.onekash.kashpass.session.SaveCoordinator
 import org.onekash.kashpass.session.SessionHolder
 
@@ -26,33 +29,59 @@ import org.onekash.kashpass.session.SessionHolder
  * A lock that arrives while [saves] has a job running covers the vault at once ([covering]),
  * refuses new saves, and waits up to [SAVE_WAIT_MS] for the job to end and its result to be
  * recorded; then it cancels every running job and locks, so nothing keeps the vault or its key. A
- * change that didn't reach the file is reported once on the lock screen ([lostChange]); its bytes
- * are not kept ([SaveCoordinator.cancelRunning]). The pending-save marker covers a write the cancel
- * cut short.
+ * change that didn't reach the file is reported once on the lock screen ([lostChange]) with
+ * [fileName], the open file's name; its bytes are not kept ([SaveCoordinator.cancelRunning]). The
+ * pending-save marker covers a write the cancel cut short.
  *
  * The background timer can run late or never in a frozen process, so [onForeground] also compares
- * elapsed time since boot (which counts deep sleep) before any content draws.
+ * elapsed time since boot (which counts deep sleep), and [lockIfDue] does so before any content
+ * draws. A vault opened while KashPass is away gets an away period of its own.
  */
 class LockController(
     private val sessions: SessionHolder,
     private val scope: CoroutineScope,
     private val elapsed: () -> Long = SystemClock::elapsedRealtime,
     private val saves: SaveCoordinator? = null,
+    private val fileName: () -> String,
 ) {
     private var backgroundAt: Long? = null
     private var allowance = TIMEOUT_MS
     private var pickerOpen = false
+
+    // True when the running away period counts for the session open now.
+    private var timesSession = false
+
+    // True once the running away period has locked: a second lock on the return would cancel the
+    // unlock the lock screen has started.
+    private var periodLocked = false
+
+    // False until the app first has window focus. A process recreated beside a focused app hears
+    // of no focus loss.
+    private var hadFocus = false
     private var timer: Job? = null
     private var pending: Job? = null
 
+    init {
+        // An unlock can end after KashPass lost the focus, with the earlier period already over.
+        scope.launch {
+            sessions.current.map { it != null }.distinctUntilChanged().collect { open ->
+                when {
+                    // A failed Close backup ends the session without [lock].
+                    !open -> timesSession = false
+                    !hadFocus || (backgroundAt != null && !timesSession) -> startAway()
+                }
+            }
+        }
+    }
+
     private val coveringState = MutableStateFlow(false)
-    private val lost = MutableStateFlow<LostChange?>(null)
+    private val lost = MutableStateFlow<LostSave?>(null)
 
     /** True from a lock request during a save until the vault is locked; the UI hides the vault. */
     val covering: StateFlow<Boolean> = coveringState.asStateFlow()
 
     /** Set when the last lock dropped a change that isn't in the file, until the next unlock. */
-    val lostChange: StateFlow<LostChange?> = lost.asStateFlow()
+    val lostChange: StateFlow<LostSave?> = lost.asStateFlow()
 
     /** Marks a picker as open; call right before KashPass launches a system picker. */
     fun onPickerOpened() {
@@ -72,26 +101,45 @@ class LockController(
     fun onBackground() {
         // Save staged deletes at once: a background process can be frozen or stopped.
         saves?.commitStaged()
-        if (backgroundAt != null) return
+        if (backgroundAt == null) startAway()
+    }
+
+    private fun startAway() {
         backgroundAt = elapsed()
+        timesSession = sessions.current.value != null
+        periodLocked = false
         allowance = if (pickerOpen) PICKER_TIMEOUT_MS else TIMEOUT_MS
         timer?.cancel()
         timer = scope.launch {
             delay(allowance)
-            lock()
+            lockForPeriod()
         }
     }
 
+    private fun lockForPeriod() {
+        if (periodLocked) return
+        periodLocked = true
+        lock()
+    }
+
     /**
-     * Call when the app returns or regains window focus; locks if it was away for its allowance
-     * or more, and ends the away period.
+     * Locks once if the app was away for its allowance or more; the away period goes on. Call when
+     * the activity starts, which says nothing about window focus.
+     */
+    fun lockIfDue() {
+        backgroundAt?.let { if (elapsed() - it >= allowance) lockForPeriod() }
+    }
+
+    /**
+     * Call when the app regains window focus; locks if it was away for its allowance or more, and
+     * ends the away period.
      */
     fun onForeground() {
+        hadFocus = true
         timer?.cancel()
         timer = null
-        val since = backgroundAt ?: return
+        lockIfDue()
         backgroundAt = null
-        if (elapsed() - since >= allowance) lock()
     }
 
     fun onScreenOff() = lock()
@@ -134,8 +182,11 @@ class LockController(
         pending?.cancel()
         pending = null
         saves?.cancelRunning()
+        // Read before the lock, which ends the session.
+        val dropped = sessions.current.value?.let { open -> lostChange?.let { LostSave(it, open.location, fileName()) } }
         sessions.lock()
-        if (lostChange != null) lost.value = lostChange
+        timesSession = false
+        if (dropped != null) lost.value = dropped
         coveringState.value = false
     }
 

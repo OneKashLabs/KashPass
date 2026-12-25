@@ -1,0 +1,10 @@
+• Keep up to three vaults and switch between them
+• Swipe a vault to remove it and its backups. The file stays
+• Open and copy text attachments
+• On Android 14+, hides its screens from apps not declared as accessibility tools
+• Copies to keep applies to each vault
+• In split screen, locks a minute after you switch apps
+• Clears a typed vault password on lock
+• Says if the fingerprint prompt or a copy failed
+• Shows one-time codes in order in right-to-left languages
+• Reads more QR code images

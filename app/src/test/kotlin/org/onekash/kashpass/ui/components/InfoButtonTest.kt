@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.onekash.kashpass.testing.assertOpenedWindowProtected
 import org.onekash.kashpass.ui.theme.KashPassTheme
 import org.robolectric.RobolectricTestRunner
 
@@ -25,5 +26,13 @@ class InfoButtonTest {
         rule.onNodeWithContentDescription("About Copies to keep").assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
         rule.onNodeWithContentDescription("About Copies to keep").performClick()
         rule.onNodeWithText("A copy is kept for every change.").assertExists()
+    }
+
+    @Test
+    fun `only accessibility tools can read the explanation`() {
+        rule.setContent { KashPassTheme { InfoButton("Copies to keep", "A copy is kept for every change.") } }
+        rule.onNodeWithContentDescription("About Copies to keep").performClick()
+        rule.waitForIdle()
+        assertOpenedWindowProtected()
     }
 }

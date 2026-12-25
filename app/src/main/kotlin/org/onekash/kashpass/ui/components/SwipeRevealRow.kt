@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -37,12 +37,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
@@ -53,17 +56,26 @@ import org.onekash.kashpass.R
 /** Position of a swipeable row. */
 enum class RevealValue { CLOSED, REVEALED }
 
-/** Width of the Delete button a swipe reveals. */
-private val DELETE_WIDTH = 96.dp
+/** Least width of the button a swipe reveals; a longer text makes it wider. */
+private val BUTTON_WIDTH = 96.dp
+private val BUTTON_PADDING = 12.dp
+
+// The row slides by the width of the button.
+private fun revealAnchors(width: Float) = DraggableAnchors {
+    RevealValue.CLOSED at 0f
+    RevealValue.REVEALED at -width
+}
 
 /**
- * Wraps a list row so a swipe toward the start reveals a Delete button at the row's end. The row
+ * Wraps a list row so a swipe toward the start reveals a red button at the row's end that
+ * reads [buttonText] and runs [onDelete]. The row
  * stays open until [open] turns false. Both anchors use one sign: the drag gesture reverses in
  * right-to-left layouts and [Modifier.offset] mirrors, so the button is at the end in both
  * directions. One haptic tick plays when a drag reaches the reveal; the next plays only after the
  * row closed. [content] gets a modifier carrying [deleteLabel] as a custom accessibility action,
  * because TalkBack and Switch Access can't swipe; it goes on the row's own clickable node, which
- * is the one TalkBack focuses. Without [enabled] the row is plain. [SwipeRevealTest] covers it.
+ * is the one TalkBack focuses. The button is hidden from accessibility and takes no tap until the
+ * row is open. Without [enabled] the row is plain. [SwipeRevealTest] covers it.
  */
 @Composable
 fun SwipeRevealRow(
@@ -72,22 +84,15 @@ fun SwipeRevealRow(
     onOpenChange: (Boolean) -> Unit,
     deleteLabel: String,
     onDelete: () -> Unit,
+    buttonText: String = stringResource(R.string.swipe_delete),
     content: @Composable (Modifier) -> Unit,
 ) {
     if (!enabled) {
         content(Modifier)
         return
     }
-    val width = with(LocalDensity.current) { DELETE_WIDTH.toPx() }
-    val state = remember(width) {
-        AnchoredDraggableState(
-            initialValue = RevealValue.CLOSED,
-            anchors = DraggableAnchors {
-                RevealValue.CLOSED at 0f
-                RevealValue.REVEALED at -width
-            },
-        )
-    }
+    val least = with(LocalDensity.current) { BUTTON_WIDTH.toPx() }
+    val state = remember(least) { AnchoredDraggableState(initialValue = RevealValue.CLOSED, anchors = revealAnchors(least)) }
     val haptics = LocalHapticFeedback.current
     val openChange by rememberUpdatedState(onOpenChange)
     // A row that leaves the list or turns plain (a save started) while open reports closed.
@@ -113,19 +118,24 @@ fun SwipeRevealRow(
     }
     val delete by rememberUpdatedState(onDelete)
     val actions = Modifier.semantics { customActions = listOf(CustomAccessibilityAction(deleteLabel) { delete(); true }) }
+    val red = MaterialTheme.colorScheme.error
+    val revealed = state.settledValue == RevealValue.REVEALED
     Box(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
         Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
             Box(
                 Modifier
-                    .width(DELETE_WIDTH)
+                    .widthIn(min = BUTTON_WIDTH)
                     .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.error)
-                    .clickable(onClickLabel = deleteLabel) { delete() },
+                    .onSizeChanged { state.updateAnchors(revealAnchors(it.width.toFloat())) }
+                    // Drawn only while the row is away from rest, so no red shows at the edge of a
+                    // closed row with rounded corners.
+                    .drawBehind { if (state.requireOffset() != 0f) drawRect(red) }
+                    .then(if (revealed) Modifier.clickable(onClickLabel = deleteLabel) { delete() } else Modifier.clearAndSetSemantics {}),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(painterResource(R.drawable.ic_delete), contentDescription = null, tint = MaterialTheme.colorScheme.onError)
-                    Text(stringResource(R.string.swipe_delete), color = MaterialTheme.colorScheme.onError, style = MaterialTheme.typography.labelLarge)
+                    Text(buttonText, color = MaterialTheme.colorScheme.onError, style = MaterialTheme.typography.labelLarge, maxLines = 1, modifier = Modifier.padding(horizontal = BUTTON_PADDING))
                 }
             }
         }

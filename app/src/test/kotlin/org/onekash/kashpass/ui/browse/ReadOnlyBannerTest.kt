@@ -33,7 +33,7 @@ class ReadOnlyBannerTest {
         working: Boolean = false,
         now: Instant = backup.createdAt.plusSeconds(86_400),
         withBackup: Boolean = true,
-        replaces: String? = null,
+        full: Boolean = false,
     ) = rule.setContent {
         KashPassTheme {
             BrowseScreen(
@@ -48,7 +48,7 @@ class ReadOnlyBannerTest {
                 onQueryChange = {}, onSelectView = {}, onOpenEntry = {}, onCloseEntry = {}, onToggleReveal = {}, onCopy = { CopyOutcome.COPIED },
                 onDismissWeakWarning = {}, onOpenSettings = {}, onSubmitSearch = {}, onSearchFocused = {},
                 onSaveAsNewFile = { saves++ },
-                saveAsNewReplaces = replaces,
+                saveAsNewStays = full,
                 onCloseBackup = { closes++ },
                 onAcceptOlderFile = { accepts++ },
             )
@@ -114,15 +114,21 @@ class ReadOnlyBannerTest {
         assertEquals(1, saves)
     }
 
-    @Test
-    fun `a file opened from another app names the remembered vault the new file replaces, before the tap`() {
-        show(ReadOnlyReason.OPENED_FROM_APP, withBackup = false, replaces = "Passwords.kdbx")
-        rule.onNodeWithText("Saves an editable copy and makes it your vault in place of Passwords.kdbx.").assertExists()
+    private fun assertSaysItStays(reason: ReadOnlyReason, withBackup: Boolean) {
+        show(reason, withBackup = withBackup, full = true)
+        rule.onNodeWithText("Saves an editable copy. To open it here, remove a vault first.").assertExists()
         rule.onNodeWithText("To make changes, save it as a new file.").assertDoesNotExist()
-        assertEquals(0, saves)
         rule.onNodeWithText("Save as new file").performClick()
         assertEquals(1, saves)
     }
+
+    @Test
+    fun `with three vaults, a file from another app says before the tap that the copy won't open here`() =
+        assertSaysItStays(ReadOnlyReason.OPENED_FROM_APP, withBackup = false)
+
+    @Test
+    fun `with three vaults, a backup says before the tap that the copy won't open here`() =
+        assertSaysItStays(ReadOnlyReason.BACKUP, withBackup = true)
 
     @Test
     fun `a file KashPass can't save safely has no Save as new file`() {

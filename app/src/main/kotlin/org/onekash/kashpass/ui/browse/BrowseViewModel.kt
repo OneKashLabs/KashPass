@@ -2,6 +2,7 @@ package org.onekash.kashpass.ui.browse
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +37,8 @@ import org.onekash.kashpass.vault.doc.ReadOnlyReason
 import org.onekash.kashpass.vault.doc.Saveability
 import org.onekash.kashpass.vault.header.KdfSettings
 import org.onekash.kashpass.vault.index.VaultView
+import org.onekash.kashpass.vault.index.AttachmentKind
+import org.onekash.kashpass.vault.index.EntryAttachments
 import org.onekash.kashpass.vault.index.EntryDetails
 import org.onekash.kashpass.vault.index.EntryField
 import org.onekash.kashpass.vault.index.EntryHistory
@@ -82,6 +85,13 @@ data class BrowseUiState(
     val shownFields: Map<String, ShownField>? = null,
     /** The open entry's previous passwords, or null when it has none or they are not read yet. */
     val previous: PreviousPasswordsState? = null,
+    /**
+     * What each of the open entry's attachments holds, by name, or null while they are being
+     * read, which starts after [shownFields] is set.
+     */
+    val attachments: Map<String, AttachmentKind>? = null,
+    /** The attachment in the viewer, or null when the viewer is closed. */
+    val openAttachment: OpenAttachment? = null,
     /** The field whose copy waits for the inline confirm, or null. */
     val copyConfirm: String? = null,
     /** True while the open entry's sheet shows the banner after a one-time code was set up. */
@@ -135,6 +145,41 @@ data class BrowseUiState(
  */
 data class ShownField(val value: FieldValue, val insertsPassword: Boolean, val keepsPlaceholders: Boolean)
 
+/**
+ * The attachment [name] in the viewer: its whole [text] and the [blocks] the viewer shows
+ * ([TextBlocks]), both null until it is read, and the [position] the viewer was scrolled to.
+ * [toString] leaves the content out.
+ */
+class OpenAttachment(val name: String, val text: String? = null, val blocks: List<String>? = null, val position: ViewerPosition = ViewerPosition()) {
+
+    /** True when [text] is over [MAX_COPY_CHARS], so it can't be copied. */
+    val tooLongToCopy: Boolean get() = text != null && text.length > MAX_COPY_CHARS
+
+    override fun toString() = "OpenAttachment(read=${text != null})"
+
+    companion object {
+        /**
+         * The most characters copied: at most 200 KB of the 1 MB transaction buffer that a whole
+         * process shares (developer.android.com/reference/android/os/TransactionTooLargeException),
+         * in KashPass and in the app that pastes.
+         */
+        const val MAX_COPY_CHARS = 100_000
+    }
+}
+
+/** Where the attachment viewer is scrolled to: the first [block] shown and the [offset] into it. */
+class ViewerPosition {
+    var block = 0
+        private set
+    var offset = 0
+        private set
+
+    fun set(block: Int, offset: Int) {
+        this.block = block
+        this.offset = offset
+    }
+}
+
 /** What a copy tap did: copied, failed, or waiting for the inline confirm. */
 enum class CopyOutcome { COPIED, FAILED, CONFIRM }
 
@@ -149,7 +194,8 @@ data class ReadOnlyBanner(
  * saved instance state) and belongs to one unlock ([Unlocked.token]): [uiState] is null while
  * locked, and a new unlock, an opened backup and a closed one start from All with no query, no open
  * entry and nothing revealed. A save or reload within the unlock keeps the query, the chosen view
- * and the open entry, masked again with the new session's values. SessionSwapTest pins it.
+ * and the open entry, masked again with the new session's values, and an open attachment, read
+ * again from the new session. SessionSwapTest pins it.
  */
 class BrowseViewModel(
     private val sessions: SessionHolder,
@@ -204,6 +250,9 @@ class BrowseViewModel(
         val shown: Resolved? = null,
         val previousOpen: Boolean = false,
         val previousRevealed: Set<Int> = emptySet(),
+        // What the attachments of [entryId] hold, once read, and the one in the viewer.
+        val attachments: Map<String, AttachmentKind>? = null,
+        val viewer: OpenAttachment? = null,
         val copyConfirm: String? = null,
         // The entry whose sheet shows the banner after a one-time code was set up; never stored.
         val codeSetUp: String? = null,
@@ -213,9 +262,9 @@ class BrowseViewModel(
         // bytesAfterEndDismissed changes.
         val focusRevision: Int = 0,
     ) {
-        // Opens [id] in the sheet (null closes it) with nothing revealed, resolved or confirming
-        // and no set-up banner.
-        fun withEntry(id: String?, repeats: Boolean = false) = copy(entryId = id, entryRepeats = repeats, revealed = emptySet(), codeRevealed = false, shown = null, previousOpen = false, previousRevealed = emptySet(), copyConfirm = null, codeSetUp = null)
+        // Opens [id] in the sheet (null closes it) with nothing revealed, resolved or confirming,
+        // no attachment open and no set-up banner.
+        fun withEntry(id: String?, repeats: Boolean = false) = copy(entryId = id, entryRepeats = repeats, revealed = emptySet(), codeRevealed = false, shown = null, previousOpen = false, previousRevealed = emptySet(), attachments = null, viewer = null, copyConfirm = null, codeSetUp = null)
     }
 
     private val local = MutableStateFlow(Local(owner = null))
@@ -259,7 +308,7 @@ class BrowseViewModel(
         // doesn't keep, which is written back here and the open entry resolved again.
         viewModelScope.launch {
             sessions.current.collect { u ->
-                if (local.value.owner !== u) resolving?.cancel()
+                if (local.value.owner !== u) stopReading()
                 if (matchesKey?.first !== u) {
                     matchesKey = null
                     matchesValue = emptyMap()
@@ -284,8 +333,8 @@ class BrowseViewModel(
 
     /**
      * Opens [id] in the sheet, and resolves its fields and reads its previous passwords on
-     * [compute] once per opening; reveal and
-     * state rebuilds reuse the result.
+     * [compute] once per opening; reveal and state rebuilds reuse the result. Its attachments are
+     * read after that, so fields show and copy without waiting for them.
      */
     fun openEntry(id: String) {
         change { index -> withEntry(id, index.repeatsEntry(id)) }
@@ -294,7 +343,7 @@ class BrowseViewModel(
 
     private fun resolve(id: String) {
         val unlocked = sessions.current.value ?: return
-        resolving?.cancel()
+        stopReading()
         if (!unlocked.session.isOpen) return
         val details = unlocked.session.index.details(id) ?: return
         val refs = unlocked.session.refs
@@ -311,11 +360,66 @@ class BrowseViewModel(
             }
             if (sessions.current.value !== unlocked) return@launch
             change { if (entryId == id && shown == null) copy(shown = resolved) else this }
+            val kinds = if (details.attachmentNames.isEmpty()) emptyMap() else withContext(compute) { EntryAttachments.kinds(document, id) { ensureActive() } }
+            if (sessions.current.value !== unlocked) return@launch
+            change {
+                if (entryId == id) copy(attachments = kinds, viewer = viewer?.takeIf { kinds[it.name] == AttachmentKind.TEXT }) else this
+            }
+            // The viewer stayed open over a session swap, which dropped its text.
+            local.value.viewer?.let { if (it.text == null) readAttachment(it) }
         }
     }
 
-    fun closeEntry() {
+    private var reading: Job? = null
+
+    /** Opens the open entry's attachment [name] in the viewer, when it is text. */
+    fun openAttachment(name: String) {
+        val viewer = OpenAttachment(name)
+        change { if (attachments?.get(name) == AttachmentKind.TEXT) copy(viewer = viewer) else this }
+        if (local.value.viewer === viewer) readAttachment(viewer)
+    }
+
+    // Reads the text for [viewer] on [compute]. The result is dropped when another viewer, or
+    // none, is in place by then: closing, reopening and a session swap each replace the object.
+    private fun readAttachment(viewer: OpenAttachment) {
+        val unlocked = sessions.current.value?.takeIf { it.session.isOpen } ?: return
+        val id = local.value.entryId ?: return
+        val document = unlocked.session.opened.document
+        reading?.cancel()
+        reading = viewModelScope.launch {
+            val read = withContext(compute) {
+                EntryAttachments.text(document, id, viewer.name)?.let { OpenAttachment(viewer.name, it, TextBlocks.of(it), viewer.position) }
+            }
+            change { if (this.viewer === viewer) copy(viewer = read) else this }
+        }
+    }
+
+    /** Closes the viewer; the entry stays open. */
+    fun closeAttachment() {
+        reading?.cancel()
+        change { copy(viewer = null) }
+    }
+
+    /**
+     * Copies the whole text of the attachment in the viewer (marked sensitive, cleared later);
+     * returns false when nothing was copied: it is not read yet, is too long
+     * ([OpenAttachment.tooLongToCopy]) or the system refused it.
+     */
+    fun copyAttachment(): Boolean {
+        val unlocked = sessions.current.value ?: return false
+        val viewer = local.value.forSession(unlocked).viewer ?: return false
+        if (viewer.tooLongToCopy) return false
+        return copyToClipboard(viewer.text ?: return false)
+    }
+
+    // Stops reading what the open entry's sheet and the viewer show.
+    private fun stopReading() {
         resolving?.cancel()
+        reading?.cancel()
+    }
+
+    fun closeEntry() {
+        stopReading()
         change { withEntry(null) }
     }
 
@@ -495,7 +599,7 @@ class BrowseViewModel(
 
     /** Closes the open entry and searches for [tag] ([SearchText.tagQuery]). */
     fun searchTag(tag: String) {
-        resolving?.cancel()
+        stopReading()
         change { withEntry(null).copy(query = SearchText.tagQuery(tag)) }
     }
 
@@ -582,7 +686,8 @@ class BrowseViewModel(
      * Returns the state as it applies to [unlocked]: itself for its owner, a fresh one for another
      * unlock ([Unlocked.token]). For the next session of the same unlock it keeps the query, and
      * the chosen group and open entry when the new vault has them (by id, unless the id repeats a
-     * UUID in either vault). Resolved values, revealed fields and codes and a waiting confirm go.
+     * UUID in either vault). An open attachment stays open by name, without its text. Resolved
+     * values, revealed fields and codes and a waiting confirm go.
      */
     private fun Local.forSession(unlocked: Unlocked): Local {
         if (owner === unlocked) return this
@@ -593,7 +698,7 @@ class BrowseViewModel(
             is VaultView.Group -> index.group(view.id).takeIf { !viewRepeats && !index.repeatsGroup(view.id) } ?: VaultView.All
             else -> view
         }
-        return withEntry(id).copy(owner = unlocked, view = kept, viewRepeats = false, codeSetUp = codeSetUp?.takeIf { it == id })
+        return withEntry(id).copy(owner = unlocked, view = kept, viewRepeats = false, codeSetUp = codeSetUp?.takeIf { it == id }, viewer = viewer?.takeIf { id != null }?.let { OpenAttachment(it.name) })
     }
 
     private fun build(unlocked: Unlocked?, stored: Local, saving: Boolean, pending: PendingDeletes): BrowseUiState? {
@@ -618,6 +723,8 @@ class BrowseViewModel(
             openEntry = l.entryId?.takeIf { it !in hidden }?.let(index::details),
             shownFields = l.shown?.fields,
             previous = l.shown?.previous?.takeIf { it.isNotEmpty() }?.let { PreviousPasswordsState(it, l.previousOpen, l.previousRevealed) },
+            attachments = l.attachments,
+            openAttachment = l.viewer,
             copyConfirm = l.copyConfirm,
             codeSetUpBanner = l.codeSetUp != null && l.codeSetUp == l.entryId,
             revealed = l.revealed,

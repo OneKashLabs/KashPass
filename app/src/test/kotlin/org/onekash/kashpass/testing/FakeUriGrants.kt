@@ -38,5 +38,9 @@ class FakeUriGrants(
     /** Returns the grants held now, by location. */
     fun held(): Map<String, Int> = held.toMap()
 
-    private fun flagName(flags: Int) = if (flags == UriGrants.READ) "READ" else "READ_WRITE"
+    private fun flagName(flags: Int) = when (flags) {
+        UriGrants.READ -> "READ"
+        UriGrants.WRITE -> "WRITE"
+        else -> "READ_WRITE"
+    }
 }

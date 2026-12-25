@@ -24,6 +24,7 @@ import org.junit.runner.RunWith
 import org.onekash.kashpass.session.SessionHolder
 import org.onekash.kashpass.session.Unlocked
 import org.onekash.kashpass.vault.header.KdfSettings
+import org.onekash.kashpass.vault.index.AttachmentKind
 import org.onekash.kashpass.vault.index.VaultView
 import org.onekash.kashpass.vault.index.FieldKind
 import org.onekash.kashpass.vault.index.MatchSource
@@ -335,6 +336,146 @@ class BrowseViewModelTest {
         unlock()
         vm.openEntry(mail())
         assertFalse(vm.state().previous!!.open)
+    }
+
+    private fun BrowseViewModel.openBank() = openEntry(state().rows.single { it.title == "Example Bank" }.id)
+
+    @Test
+    fun `an entry's text attachment opens, copies whole and closes with the entry left open`() = runTest(dispatcher) {
+        unlock()
+        val vm = vm()
+        vm.openBank()
+        assertEquals(mapOf("recovery-codes.txt" to AttachmentKind.TEXT), vm.state().attachments)
+        assertNull(vm.state().openAttachment)
+        assertFalse(vm.copyAttachment())
+        vm.openAttachment("recovery-codes.txt")
+        dispatcher.scheduler.runCurrent()
+        val open = vm.state().openAttachment!!
+        assertEquals("recovery-codes.txt", open.name)
+        assertEquals(listOf("1111 2222"), open.blocks)
+        assertTrue(vm.copyAttachment())
+        assertEquals(listOf("1111 2222"), copies)
+        assertFalse("no attachment text in the state's text", vm.state().toString().contains("1111 2222"))
+        vm.closeAttachment()
+        assertNull(vm.state().openAttachment)
+        assertEquals("Example Bank", vm.state().openEntry?.title)
+        assertFalse(vm.copyAttachment())
+    }
+
+    @Test
+    fun `a text attachment opens and copies in a read-only vault and in an opened backup`() = runTest(dispatcher) {
+        val readOnly = TestVaults.unlock(browser, access = org.onekash.kashpass.vault.doc.FileAccess.SESSION_ONLY)
+        val copy = TestVaults.unlock(browser)
+        val info = org.onekash.kashpass.vault.backup.BackupInfo("id", java.time.Instant.EPOCH, 1L, org.onekash.kashpass.vault.backup.BackupKind.OPENED, "hash")
+        val cases = listOf(
+            Unlocked(TestVaults.LOCATION, readOnly.session, readOnly.kdf, false),
+            Unlocked(TestVaults.LOCATION, copy.session, copy.kdf, false, backup = info),
+        )
+        for (unlocked in cases) {
+            sessions.set(unlocked)
+            val vm = vm()
+            vm.openBank()
+            vm.state()
+            vm.openAttachment("recovery-codes.txt")
+            assertEquals("1111 2222", vm.state().openAttachment?.text)
+            assertTrue(vm.copyAttachment())
+        }
+        assertEquals(2, copies.size)
+    }
+
+    @Test
+    fun `an entry with no attachments reads none`() = runTest(dispatcher) {
+        unlock()
+        val vm = vm()
+        vm.openEntry(vm.state().rows.single { it.title == "Router" }.id)
+        assertEquals(emptyMap<String, AttachmentKind>(), vm.state().attachments)
+        assertEquals("only the fields go to compute", 1, computed)
+    }
+
+    @Test
+    fun `fields show and copy before the attachments are read`() = runTest(dispatcher) {
+        unlock()
+        val vm = vm()
+        val seen = mutableListOf<Pair<Boolean, Boolean>>()
+        backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect { s -> if (s?.openEntry != null) seen += (s.shownFields != null) to (s.attachments != null) } }
+        vm.openBank()
+        vm.state()
+        assertEquals(listOf(false to false, true to false, true to true), seen)
+    }
+
+    @Test
+    fun `the viewer opens at once without text, and only for a text attachment`() = runTest(dispatcher) {
+        unlock(TestVaults.attachmentVault("photo" to byteArrayOf(0, 1), "big" to ByteArray((1 shl 20) + 1), "note" to "n".toByteArray()))
+        val vm = vm()
+        vm.openEntry(vm.state().rows.single().id)
+        assertEquals(mapOf("photo" to AttachmentKind.NOT_TEXT, "big" to AttachmentKind.TOO_LARGE, "note" to AttachmentKind.TEXT), vm.state().attachments)
+        for (name in listOf("photo", "big", "unknown")) {
+            vm.openAttachment(name)
+            assertNull(name, vm.state().openAttachment)
+        }
+        val seen = mutableListOf<List<String>?>()
+        backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) { vm.uiState.collect { s -> s?.openAttachment?.let { seen += it.blocks } } }
+        vm.openAttachment("note")
+        assertFalse("not read yet", vm.copyAttachment())
+        vm.state()
+        assertEquals(listOf(null, listOf("n")), seen)
+    }
+
+    @Test
+    fun `a text over 100,000 characters shows and is not copied`() = runTest(dispatcher) {
+        unlock(TestVaults.attachmentVault("at" to ByteArray(100_000) { 'a'.code.toByte() }, "over" to ByteArray(100_001) { 'a'.code.toByte() }))
+        val vm = vm()
+        vm.openEntry(vm.state().rows.single().id)
+        vm.state()
+        vm.openAttachment("over")
+        assertTrue(vm.state().openAttachment!!.tooLongToCopy)
+        assertFalse(vm.copyAttachment())
+        assertTrue(copies.isEmpty())
+        vm.openAttachment("at")
+        assertFalse(vm.state().openAttachment!!.tooLongToCopy)
+        assertTrue(vm.copyAttachment())
+        assertEquals(100_000, copies.single().length)
+    }
+
+    @Test
+    fun `the viewer goes with its entry, a tag search, a delete and a lock, also while its text is read`() = runTest(dispatcher) {
+        for (readFirst in listOf(true, false)) {
+            unlock()
+            val coordinator = SaveCoordinator(sessions, FakeVaultSaver(), opener, backgroundScope, compute = dispatcher)
+            val vm = BrowseViewModel(sessions, opener, coordinator, compute = dispatcher) { text -> copies += text; true }
+            val bank = vm.state().rows.single { it.title == "Example Bank" }.id
+            val router = vm.state().rows.single { it.title == "Router" }.id
+            val ends = listOf<() -> Unit>(
+                { vm.closeAttachment() },
+                { vm.closeEntry() },
+                { vm.openEntry(router) },
+                { vm.openEntry(bank) },
+                { vm.searchTag("personal"); vm.setQuery("") },
+                { vm.delete(bank, kotlin.time.Duration.INFINITE); vm.undoDeletes() },
+                { sessions.lock() },
+            )
+            for ((i, end) in ends.withIndex()) {
+                vm.openEntry(bank)
+                vm.state()
+                vm.openAttachment("recovery-codes.txt")
+                if (readFirst) assertNotNull("$i", vm.state().openAttachment?.text)
+                end()
+                assertNull("$i", vm.current()?.openAttachment)
+                assertFalse("$i", vm.copyAttachment())
+            }
+        }
+    }
+
+    @Test
+    fun `closing and opening again while a text is read shows it once read`() = runTest(dispatcher) {
+        unlock()
+        val vm = vm()
+        vm.openBank()
+        vm.state()
+        vm.openAttachment("recovery-codes.txt")
+        vm.closeAttachment()
+        vm.openAttachment("recovery-codes.txt")
+        assertEquals("1111 2222", vm.state().openAttachment?.text)
     }
 
     @Test

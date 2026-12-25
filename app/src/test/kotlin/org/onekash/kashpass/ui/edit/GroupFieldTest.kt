@@ -28,6 +28,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.onekash.kashpass.testing.TouchModeRule
 import org.onekash.kashpass.testing.assertWhole
+import org.onekash.kashpass.testing.assertOpenedWindowProtected
 import org.onekash.kashpass.ui.theme.KashPassTheme
 import org.onekash.kashpass.vault.edit.GroupChoice
 import org.robolectric.RobolectricTestRunner
@@ -152,5 +153,13 @@ class GroupFieldTest {
         state = state.copy(groupName = "Email")
         rule.waitForIdle()
         rule.assertWhole("You already have this group. The entry goes there.", "New group name")
+    }
+
+    @Test
+    fun `only accessibility tools can read the group menu`() {
+        show()
+        rule.onNodeWithText("Group").performClick()
+        rule.waitForIdle()
+        assertOpenedWindowProtected()
     }
 }

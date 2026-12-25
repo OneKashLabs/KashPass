@@ -13,6 +13,7 @@ import org.onekash.kashpass.R
 import org.onekash.kashpass.platform.BiometricAvailability
 import org.onekash.kashpass.platform.PromptTexts
 import org.onekash.kashpass.platform.SystemBiometricPrompt
+import org.onekash.kashpass.ui.components.VaultSheetViewModel
 import org.onekash.kashpass.ui.components.openWebLink
 import org.onekash.kashpass.ui.format.biometricNames
 
@@ -27,6 +28,8 @@ fun SettingsRoute(
     onLock: () -> Unit,
     onBackups: () -> Unit,
     onChooseFile: () -> Unit,
+    vaultSheet: VaultSheetViewModel,
+    onSwitchVault: (String) -> Unit,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val current = state ?: return
@@ -53,6 +56,8 @@ fun SettingsRoute(
         onBackups = onBackups,
         onChooseFile = onChooseFile,
         onAbout = vm::openAbout,
+        vaultSheet = vaultSheet,
+        onSwitchVault = onSwitchVault,
     )
     if (current.about) {
         val version = remember(context) { AppVersion.read(context) }

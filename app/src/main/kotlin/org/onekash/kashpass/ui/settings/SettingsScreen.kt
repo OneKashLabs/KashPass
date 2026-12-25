@@ -39,16 +39,21 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.onekash.kashpass.R
 import org.onekash.kashpass.session.BiometricStatus
 import org.onekash.kashpass.ui.components.InfoButton
+import org.onekash.kashpass.ui.components.VaultSheet
+import org.onekash.kashpass.ui.components.VaultSheetState
+import org.onekash.kashpass.ui.components.VaultSheetViewModel
 import org.onekash.kashpass.vault.storage.UnlockAvailability
 
 /**
  * Shows Settings, the full-screen page behind the browser's gear: a back arrow, the vault at the
  * top with Lock vault under it, then four rows with no section headers: Biometric unlock, Vault
- * backups (opens the sheet), Open another vault and About KashPass (opens [AboutSheet]).
- * [SettingsRoute] wires its callbacks.
+ * backups (opens the sheet), Open another vault and About KashPass (opens [AboutSheet]). With two
+ * or more listed vaults the third row reads Switch vault and opens [vaultSheet], where Open another
+ * vault is the last item. [SettingsRoute] wires its callbacks.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,7 +67,10 @@ fun SettingsScreen(
     onBackups: () -> Unit,
     onChooseFile: () -> Unit,
     onAbout: () -> Unit,
+    vaultSheet: VaultSheetViewModel? = null,
+    onSwitchVault: (String) -> Unit = {},
 ) {
+    val vaults = vaultSheet?.state?.collectAsStateWithLifecycle()?.value ?: VaultSheetState()
     Scaffold(
         topBar = {
             TopAppBar(
@@ -93,10 +101,17 @@ fun SettingsScreen(
             if (state.biometricShown) {
                 BiometricRow(state.biometric, state.isFile, !state.applying, state.biometricFailed, biometricNoun, onBiometric, onEnroll)
             }
-            if (state.backupsShown) {
+            if (!state.sessionOnly) {
                 NavigationRow(R.drawable.ic_history, stringResource(R.string.backups_title), chevron = true, onClick = onBackups)
             }
-            NavigationRow(R.drawable.ic_folder_open, stringResource(R.string.settings_choose_file), chevron = false, onClick = onChooseFile)
+            if (vaultSheet != null && vaults.rows.size > 1) {
+                NavigationRow(R.drawable.ic_folder_open, stringResource(R.string.vault_sheet_switch), chevron = true) {
+                    vaultSheet.open(noneMarked = state.sessionOnly)
+                }
+                VaultSheet(vaultSheet, onSwitchVault, onChooseFile)
+            } else {
+                NavigationRow(R.drawable.ic_folder_open, stringResource(R.string.vault_sheet_open_another), chevron = false, onClick = onChooseFile)
+            }
             NavigationRow(R.drawable.ic_info, stringResource(R.string.about_title), chevron = true, onClick = onAbout)
         }
         // After the content, so it draws over the top edge and the page doesn't move when it shows.

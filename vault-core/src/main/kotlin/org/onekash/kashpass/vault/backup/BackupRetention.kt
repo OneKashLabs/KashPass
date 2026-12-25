@@ -1,8 +1,9 @@
 package org.onekash.kashpass.vault.backup
 
 /**
- * Which backups to keep: the newest `keep`, by count only; the newest is never deleted. The user
- * sets `keep` from [MIN_KEEP] to [MAX_KEEP]. [BackupRetentionTest] pins it.
+ * Which backups to keep: the newest `keep`, by count only. The newest goes only when the user
+ * removes its vault ([BackupStore.deleteAll]). The user sets `keep` from [MIN_KEEP] to [MAX_KEEP].
+ * [BackupRetentionTest] pins it.
  */
 object BackupRetention {
 

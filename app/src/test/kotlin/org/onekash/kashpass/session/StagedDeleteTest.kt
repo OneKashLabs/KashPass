@@ -148,7 +148,7 @@ class StagedDeleteTest {
 
     @Test
     fun `a lock saves staged deletes behind the cover and reports no lost change`() = scope.runTest {
-        val locker = LockController(sessions, this, { testScheduler.currentTime }, coordinator)
+        val locker = LockController(sessions, backgroundScope, { testScheduler.currentTime }, coordinator) { "Passwords.kdbx" }
         coordinator.stageDelete(id("Router"), window)
         locker.lock()
         assertTrue(locker.covering.value)
@@ -160,7 +160,7 @@ class StagedDeleteTest {
 
     @Test
     fun `leaving the app commits staged deletes and the coordinator reads busy until done`() = scope.runTest {
-        val locker = LockController(sessions, this, { testScheduler.currentTime }, coordinator)
+        val locker = LockController(sessions, backgroundScope, { testScheduler.currentTime }, coordinator) { "Passwords.kdbx" }
         coordinator.stageDelete(id("Router"), window)
         locker.onBackground()
         assertTrue(coordinator.busy.value)
@@ -173,7 +173,7 @@ class StagedDeleteTest {
 
     @Test
     fun `a commit started on leaving the app isn't refused by the lock that follows`() = scope.runTest {
-        val locker = LockController(sessions, this, { testScheduler.currentTime }, coordinator)
+        val locker = LockController(sessions, backgroundScope, { testScheduler.currentTime }, coordinator) { "Passwords.kdbx" }
         coordinator.stageDelete(id("Router"), window)
         locker.onBackground()
         locker.lock()
@@ -266,7 +266,7 @@ class StagedDeleteTest {
 
     @Test
     fun `after a lock the coordinator keeps no commit result, so nothing holds the vault`() = scope.runTest {
-        val locker = LockController(sessions, this, { testScheduler.currentTime }, coordinator)
+        val locker = LockController(sessions, backgroundScope, { testScheduler.currentTime }, coordinator) { "Passwords.kdbx" }
         coordinator.stageDelete(id("Router"), window)
         locker.lock()
         advanceUntilIdle()

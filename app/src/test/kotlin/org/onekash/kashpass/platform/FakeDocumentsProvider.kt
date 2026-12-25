@@ -13,8 +13,9 @@ import java.io.File
 
 /**
  * A provider that answers [OpenableColumns] and document column queries the way a documents
- * provider does, opens [file] in the requested mode (recording the mode), deletes on the
- * documents call, or throws [failure] for every query, as a buggy or restarting provider can.
+ * provider does, opens a document ([files], else [file]) in the requested mode (recording the
+ * mode), deletes on the documents call, or throws [failure] for every query, as a buggy or
+ * restarting provider can.
  */
 class FakeDocumentsProvider : ContentProvider() {
 
@@ -27,7 +28,7 @@ class FakeDocumentsProvider : ContentProvider() {
             addRow(
                 columns.map<String, Any?> {
                     when (it) {
-                        OpenableColumns.SIZE -> size
+                        OpenableColumns.SIZE -> files[uri]?.length() ?: size
                         DocumentsContract.Document.COLUMN_FLAGS -> flags
                         DocumentsContract.Document.COLUMN_LAST_MODIFIED -> lastModified
                         else -> name
@@ -39,7 +40,8 @@ class FakeDocumentsProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         modes += mode
-        val target = file ?: throw java.io.FileNotFoundException("no document")
+        if ('w' in mode) writeGate?.await()
+        val target = files[uri] ?: file ?: throw java.io.FileNotFoundException("no document")
         return ParcelFileDescriptor.open(target, ParcelFileDescriptor.parseMode(mode))
     }
 
@@ -65,7 +67,14 @@ class FakeDocumentsProvider : ContentProvider() {
         var flags: Int? = DocumentsContract.Document.FLAG_SUPPORTS_WRITE
         var lastModified: Long? = 1_700_000_000_000
         var file: File? = null
+
+        /** Documents served beside [file], by their URI. */
+        val files = mutableMapOf<Uri, File>()
         val modes = mutableListOf<String>()
+
+        /** An open for writing waits for this when set. */
+        @Volatile
+        var writeGate: java.util.concurrent.CountDownLatch? = null
         var deleted = false
 
         fun reset() {
@@ -75,7 +84,9 @@ class FakeDocumentsProvider : ContentProvider() {
             flags = DocumentsContract.Document.FLAG_SUPPORTS_WRITE
             lastModified = 1_700_000_000_000
             file = null
+            files.clear()
             modes.clear()
+            writeGate = null
             deleted = false
         }
     }

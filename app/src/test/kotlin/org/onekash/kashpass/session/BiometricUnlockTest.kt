@@ -30,7 +30,8 @@ class BiometricUnlockTest {
     private val opener = FakeVaultOpener()
     private val state = FakeVaultStateStore()
     private val sessions = SessionHolder()
-    private val biometric = BiometricUnlock(keys, opener, state, sessions)
+    private var now = 1_000_000L
+    private val biometric = BiometricUnlock(keys, opener, state, sessions) { now }
 
     private fun unlocked(): Unlocked = runBlocking {
         val opened = TestVaults.unlock(TestVaults.bytes(aesRounds = 1_000UL))
@@ -64,6 +65,28 @@ class BiometricUnlockTest {
         assertTrue(state.biometricOfferShown(loc))
         biometric.disable(loc)
         assertEquals(BiometricStatus.Off, biometric.status(loc))
+    }
+
+    @Test
+    fun `a lock while the key is made shows no prompt and stores nothing`() = runBlocking<Unit> {
+        val u = unlocked()
+        keys.beforeConfirm = sessions::lock
+        var prompts = 0
+        assertEquals(EnableResult.NotEnabled(Confirmation.Interrupted), biometric.enable(u) { prompts++; Confirmation.Confirmed })
+        assertEquals(0, prompts)
+        assertEquals(StoredKeyState.NONE, keys.state(loc))
+    }
+
+    @Test
+    fun `a lockout at the turn-on prompt counts for 30 seconds`() = runBlocking<Unit> {
+        val u = unlocked()
+        assertFalse(biometric.lockedOut)
+        assertEquals(EnableResult.NotEnabled(Confirmation.LockedOut), biometric.enable(u) { Confirmation.LockedOut })
+        assertTrue(biometric.lockedOut)
+        now += 29_999
+        assertTrue(biometric.lockedOut)
+        now += 1
+        assertFalse(biometric.lockedOut)
     }
 
     @Test

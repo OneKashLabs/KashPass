@@ -22,11 +22,17 @@ interface BackupStore {
     suspend fun add(location: String, bytes: ByteArray, kind: BackupKind): BackupResult
 
     /**
-     * Deletes [location]'s backups beyond the newest [count] (limited by [BackupRetention.clamp])
-     * and returns how many it deleted; a file it can't delete isn't counted. Deletes nothing while
-     * an unverified save of [location] is pending. Never throws.
+     * Deletes every location's backups beyond its newest [count] (limited by
+     * [BackupRetention.clamp]) and returns how many it deleted; a file it can't delete isn't
+     * counted. Deletes none of a location with an unverified save pending. Never throws.
      */
-    suspend fun keepNewest(location: String, count: Int): Int
+    suspend fun keepNewest(count: Int): Int
+
+    /**
+     * Returns how many backups each location other than [location] has, or null when they can't be
+     * listed. Never throws.
+     */
+    suspend fun otherCounts(location: String): List<Int>?
 
     /**
      * Deletes backup [id] of [location], except the newest ([BackupRetention.NEWEST_FIRST]) and
@@ -34,6 +40,13 @@ interface BackupStore {
      * is [BackupDeletion.NotFound]. Never throws; a delete that fails is [BackupDeletion.Failed].
      */
     suspend fun delete(location: String, id: String): BackupDeletion
+
+    /**
+     * Deletes every backup of [location], the newest included and also while an unverified save is
+     * pending; used only when the user removes the vault from KashPass. Copies go oldest first.
+     * Returns true when none is left; after false a second call tries the rest. Never throws.
+     */
+    suspend fun deleteAll(location: String): Boolean
 
     /** Returns the backups of [location], newest first. */
     suspend fun list(location: String): List<BackupInfo>
@@ -75,7 +88,7 @@ enum class BackupDeletion {
     /** No such backup: already gone, or not a name the store generated. */
     NotFound,
 
-    /** The backup is the newest, which is never deleted. */
+    /** The backup is the newest, which only [BackupStore.deleteAll] deletes. */
     Newest,
 
     /** An unverified save of the location is pending; nothing is deleted until it ends. */

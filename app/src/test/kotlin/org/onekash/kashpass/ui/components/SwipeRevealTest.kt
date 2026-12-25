@@ -1,7 +1,10 @@
 package org.onekash.kashpass.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
@@ -9,6 +12,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -17,6 +22,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -24,13 +30,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performCustomAccessibilityActionWithLabel
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -51,6 +58,7 @@ class SwipeRevealTest {
     private val deleted = mutableListOf<String>()
 
     private var enabled by mutableStateOf(true)
+    private var buttonText: String? = null
 
     private fun show(enabled: Boolean = true, direction: LayoutDirection = LayoutDirection.Ltr) = rule.setContent {
         val recorder = object : HapticFeedback {
@@ -68,6 +76,7 @@ class SwipeRevealTest {
                             onOpenChange = { revealed.set(id, it) },
                             deleteLabel = "Delete $id",
                             onDelete = { deleted += id },
+                            buttonText = buttonText ?: "Delete",
                         ) {
                             Text("Row $id", it.testTag("row-$id").fillMaxWidth().padding(16.dp))
                         }
@@ -149,11 +158,58 @@ class SwipeRevealTest {
     }
 
     @Test
+    fun `a closed row hides its button from accessibility`() {
+        show()
+        rule.onNodeWithText("Delete").assertDoesNotExist()
+        rule.onNodeWithTag("row-a").performTouchInput { swipeLeft() }
+        rule.waitForIdle()
+        rule.onNodeWithText("Delete").assertExists()
+    }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun `a longer button text widens the button and the swipe`() {
+        buttonText = "Remove from this list"
+        show()
+        rule.onNodeWithTag("row-a").performTouchInput { swipeLeft() }
+        rule.waitForIdle()
+        val button = rule.onNodeWithText(buttonText!!).getUnclippedBoundsInRoot()
+        assertTrue("$button", left("a") < (-96).dp)
+        assertEquals((button.right - button.left).value, -left("a").value, 1f)
+    }
+
+    // Counts the pixels where red stands out.
+    private fun redPixels(): Int {
+        val pixels = rule.onNodeWithTag("row").captureToImage().toPixelMap()
+        return (0 until pixels.height).sumOf { y -> (0 until pixels.width).count { x -> pixels[x, y].let { it.red - it.green > 0.02f } } }
+    }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun `a closed row with rounded corners shows no red at its edge`() {
+        val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+        rule.setContent {
+            KashPassTheme {
+                Box(Modifier.testTag("row").clip(shape)) {
+                    SwipeRevealRow(enabled = true, open = revealed.openId == "a", onOpenChange = { revealed.set("a", it) }, deleteLabel = "Delete a", onDelete = {}) {
+                        Box(it.fillMaxWidth().height(56.dp).background(androidx.compose.ui.graphics.Color.Gray, shape))
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        assertEquals(0, redPixels())
+        rule.onNodeWithTag("row").performTouchInput { swipeLeft() }
+        rule.waitForIdle()
+        assertTrue(redPixels() > 1_000)
+    }
+
+    @Test
     fun `tapping the revealed button deletes`() {
         show()
         rule.onNodeWithTag("row-a").performTouchInput { swipeLeft() }
         rule.waitForIdle()
-        rule.onAllNodesWithText("Delete")[0].performClick()
+        rule.onNodeWithText("Delete").performClick()
         assertEquals(listOf("a"), deleted)
     }
 

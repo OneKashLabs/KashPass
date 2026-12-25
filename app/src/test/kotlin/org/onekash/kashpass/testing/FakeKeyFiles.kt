@@ -28,6 +28,9 @@ class FakeKeyFiles : KeyFiles {
     /** What [choose] returns. */
     var choice: KeyFileChoice = KeyFileChoice.Chosen
 
+    /** [choose] waits for this when set. */
+    var chooseGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     var reads = 0
         private set
 
@@ -41,6 +44,7 @@ class FakeKeyFiles : KeyFiles {
     override fun current(vault: String): RememberedKeyFile? = remembered[vault]
 
     override suspend fun choose(vault: String, uri: Uri): KeyFileChoice {
+        chooseGate?.await()
         if (choice == KeyFileChoice.Chosen) remembered[vault] = RememberedKeyFile(uri.toString(), uri.lastPathSegment.orEmpty())
         return choice
     }

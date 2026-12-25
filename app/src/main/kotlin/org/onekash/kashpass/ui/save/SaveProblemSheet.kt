@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
 import org.onekash.kashpass.R
+import org.onekash.kashpass.ui.components.ProtectWindow
 import org.onekash.kashpass.ui.format.BackupFormat
 import org.onekash.kashpass.ui.format.SaveChoice
 import org.onekash.kashpass.ui.format.SaveProblem
@@ -56,6 +57,7 @@ fun SaveProblemSheet(
         // The sheet is its own window; SecureOn sets FLAG_SECURE on it whatever the activity sets.
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
+        ProtectWindow()
         // Swiping the sheet away while a choice runs is allowed: Keep editing clears the problem,
         // and the running job reports its own result.
         if (working) LinearProgressIndicator(Modifier.fillMaxWidth())

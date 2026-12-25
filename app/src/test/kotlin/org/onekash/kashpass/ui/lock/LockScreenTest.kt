@@ -20,11 +20,22 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.onekash.kashpass.ui.components.VaultSheetViewModel
+import org.onekash.kashpass.testing.removeInSheet
+import org.onekash.kashpass.ui.components.VAULT_SHEET_TAG
+import org.onekash.kashpass.platform.RememberedVault
+import org.junit.Assert.assertTrue
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.onekash.kashpass.session.LostChange
+import org.onekash.kashpass.session.LostSave
 import org.onekash.kashpass.ui.components.KASH_TAG
 import org.onekash.kashpass.ui.theme.KashPassTheme
 import org.onekash.kashpass.vault.doc.DecodeFailure
@@ -55,14 +66,29 @@ class LockScreenTest {
     private var cancelsUnlock = 0
     private var back: androidx.activity.OnBackPressedDispatcher? = null
     private val password = TextFieldState()
+    private val switched = mutableListOf<String>()
+    private val sheetShown = mutableListOf<Boolean>()
+
+    private val files = org.onekash.kashpass.testing.FakeVaultFiles()
+
+    // The sheet over [count] listed vaults: "Passwords.kdbx" at "content://v0", then "Vault 1" on.
+    private fun vaultSheet(count: Int): VaultSheetViewModel {
+        files.vault = RememberedVault("content://v0", "Passwords.kdbx")
+        files.others = (1 until count).map { RememberedVault("content://v$it", "Vault $it") }
+        return VaultSheetViewModel(files, kotlinx.coroutines.flow.MutableStateFlow(false))
+    }
+
+    // A change lost at the lock of the vault "v", the one the tests show.
+    private fun lost(change: LostChange, location: String = "content://v", name: String = "v") = LostSave(change, location, name)
 
     private fun show(
         state: LockUiState,
         finishingSave: Boolean = false,
-        lostChange: org.onekash.kashpass.session.LostChange? = null,
+        lostChange: LostSave? = null,
         fontScale: Float? = null,
         biometricButton: String = "",
         onOpenLastCopy: () -> Unit = {},
+        vaultSheet: VaultSheetViewModel? = null,
     ) = rule.setContent {
         back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
         val density = androidx.compose.ui.platform.LocalDensity.current
@@ -85,6 +111,9 @@ class LockScreenTest {
                     onCancelIncoming = { cancelsIncoming++ },
                     onOpenLastCopy = onOpenLastCopy,
                     onCancelUnlock = { cancelsUnlock++ },
+                    vaultSheet = vaultSheet,
+                    onSwitchVault = { switched += it },
+                    onSheetShown = { sheetShown += it },
                 )
             }
         }
@@ -95,9 +124,8 @@ class LockScreenTest {
         show(LockUiState(vaultName = "Shared.kdbx", showPasswordField = true, openedFromApp = true))
         rule.onNodeWithText("Shared.kdbx").assertExists()
         rule.onNodeWithText("Opened from another app, read-only. Make it your vault to edit and save.").assertExists()
-        rule.onNodeWithText("Choose a different file").assertDoesNotExist()
+        rule.onNodeWithText("Open another vault").assertDoesNotExist()
         rule.onNodeWithText("Choose vault file").assertDoesNotExist()
-        rule.onNodeWithText("Making it your vault replaces", substring = true).assertDoesNotExist()
         rule.onNodeWithText("Make it your vault").performScrollTo().performClick()
         rule.onNodeWithText("Cancel").performScrollTo().performClick()
         rule.onNodeWithText("Unlock").performScrollTo().performClick()
@@ -106,16 +134,10 @@ class LockScreenTest {
         assertEquals(1, unlocks)
     }
 
-
     @Test
-    fun `a file opened from another app names the vault that making it your vault replaces`() {
-        show(LockUiState(vaultName = "Shared.kdbx", showPasswordField = true, openedFromApp = true, openedInPlaceOf = "Passwords.kdbx"))
-        rule.onNodeWithText("Making it your vault replaces Passwords.kdbx.").assertExists()
-    }
-    @Test
-    fun `a file offered in place of the remembered vault shows Open this file and Cancel, no password field`() {
-        show(LockUiState(vaultName = "Shared.kdbx", offered = true, offeredInPlaceOf = "Passwords.kdbx"))
-        rule.onNodeWithText("Another app sent this file. Opening it makes it your vault in place of Passwords.kdbx.").assertExists()
+    fun `a file offered while vaults are listed shows Open this file and Cancel, no password field`() {
+        show(LockUiState(vaultName = "Shared.kdbx", offered = true, vaultLocation = "content://shared"), vaultSheet = vaultSheet(2))
+        rule.onNodeWithText("Another app sent this file. Opening it makes it your vault.").assertExists()
         rule.onNodeWithText("Vault password").assertDoesNotExist()
         rule.onNodeWithText("Open this file").performScrollTo().performClick()
         rule.onNodeWithText("Cancel").performScrollTo().performClick()
@@ -202,14 +224,14 @@ class LockScreenTest {
 
     @Test
     fun `a change lost at the lock is reported with the right certainty`() {
-        show(LockUiState(vaultName = "v", showPasswordField = true), lostChange = org.onekash.kashpass.session.LostChange.NOT_SAVED)
-        rule.onNodeWithText("Your last change wasn't saved.").assertExists()
+        show(LockUiState(vaultName = "v", showPasswordField = true), lostChange = lost(LostChange.NOT_SAVED))
+        rule.onNodeWithText("Your last change to v wasn't saved.").assertExists()
     }
 
     @Test
     fun `a change cut off by the wait cap is reported as maybe not saved`() {
-        show(LockUiState(vaultName = "v", showPasswordField = true), lostChange = org.onekash.kashpass.session.LostChange.MAYBE_NOT_SAVED)
-        rule.onNodeWithText("Your last change may not have been saved.").assertExists()
+        show(LockUiState(vaultName = "v", showPasswordField = true), lostChange = lost(LostChange.MAYBE_NOT_SAVED))
+        rule.onNodeWithText("Your last change to v may not have been saved.").assertExists()
     }
 
     @Test
@@ -232,6 +254,12 @@ class LockScreenTest {
     }
 
     @Test
+    fun `a file picked with three vaults listed says to remove one first`() {
+        show(LockUiState(vaultName = "v", showPasswordField = true, message = LockMessage.ListFull))
+        rule.onNodeWithText("KashPass keeps three vaults. Tap the file name, then swipe a vault to remove it. The vault shown here can't be removed until you switch to another.").assertExists()
+    }
+
+    @Test
     fun `an offered first file shows no Kash`() {
         show(LockUiState(offered = true))
         assertNoKashWithVaultHeading()
@@ -251,7 +279,7 @@ class LockScreenTest {
 
     @Test
     fun `a lost change shows no Kash`() {
-        show(LockUiState(), lostChange = org.onekash.kashpass.session.LostChange.NOT_SAVED)
+        show(LockUiState(), lostChange = lost(LostChange.NOT_SAVED))
         assertNoKashWithVaultHeading()
     }
 
@@ -291,11 +319,11 @@ class LockScreenTest {
     }
 
     @Test
-    fun `a ready vault shows its name, the password field, Unlock and Choose a different file, no Backups`() {
+    fun `a ready vault shows its name, the password field, Unlock and Open another vault, no Backups`() {
         show(LockUiState(vaultName = "Passwords.kdbx", showPasswordField = true))
         rule.onNodeWithText("Passwords.kdbx").assertExists()
         rule.onNodeWithText("Locked").assertExists()
-        rule.onNodeWithText("Choose a different file").performClick()
+        rule.onNodeWithText("Open another vault").performClick()
         assertEquals(1, chooses)
         rule.onNodeWithText("Unlock").performScrollTo().performClick()
         assertEquals(1, unlocks)
@@ -316,9 +344,9 @@ class LockScreenTest {
     }
 
     @Test
-    fun `Choose a different file is disabled while unlocking`() {
+    fun `Open another vault is disabled while unlocking`() {
         show(LockUiState(vaultName = "Passwords.kdbx", showPasswordField = true, unlocking = true))
-        rule.onNodeWithText("Choose a different file").assertIsNotEnabled()
+        rule.onNodeWithText("Open another vault").assertIsNotEnabled()
     }
 
     @Test
@@ -479,7 +507,7 @@ class LockScreenTest {
         rule.onNodeWithText("KashPass no longer has access to this file.").assertExists()
         rule.onNodeWithText("Open backup from 5 minutes ago").assertExists()
         rule.onNodeWithText("Choose vault file").assertExists()
-        rule.onNodeWithText("Choose a different file").assertDoesNotExist()
+        rule.onNodeWithText("Open another vault").assertDoesNotExist()
         rule.onNodeWithText("A copy kept on this device", substring = true).assertDoesNotExist()
     }
 
@@ -564,14 +592,24 @@ class LockScreenTest {
     @Test
     fun `a save cut off before the lock is reported`() {
         show(LockUiState(vaultName = "v", showPasswordField = true, lostCutOffSave = true))
-        rule.onNodeWithText("Your last change on this device wasn't saved.").assertExists()
+        rule.onNodeWithText("Your last change to v on this device may not have been saved.").assertExists()
     }
 
     @Test
     fun `the lock-time line replaces the cut-off note`() {
-        show(LockUiState(vaultName = "v", showPasswordField = true, lostCutOffSave = true), lostChange = org.onekash.kashpass.session.LostChange.NOT_SAVED)
-        rule.onNodeWithText("Your last change wasn't saved.").assertExists()
-        rule.onNodeWithText("Your last change on this device wasn't saved.").assertDoesNotExist()
+        show(LockUiState(vaultName = "v", vaultLocation = "content://v", showPasswordField = true, lostCutOffSave = true), lostChange = lost(LostChange.NOT_SAVED))
+        rule.onNodeWithText("Your last change to v wasn't saved.").assertExists()
+        rule.onNodeWithText("Your last change to v on this device may not have been saved.").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a change lost in another vault names it, beside the cut-off note about the vault shown`() {
+        show(
+            LockUiState(vaultName = "v", vaultLocation = "content://v", showPasswordField = true, lostCutOffSave = true),
+            lostChange = lost(LostChange.MAYBE_NOT_SAVED, "content://work", "Work.kdbx"),
+        )
+        rule.onNodeWithText("Your last change to Work.kdbx may not have been saved.").assertExists()
+        rule.onNodeWithText("Your last change to v on this device may not have been saved.").assertExists()
     }
 
     @Test
@@ -808,5 +846,163 @@ class LockScreenTest {
         )
         show(LockUiState(vaultName = "v", showPasswordField = true, backupTarget = backup, message = LockMessage.KeyFileDamaged))
         rule.onNodeWithText("Key file is damaged.").assertExists()
+    }
+
+    private val ready = LockUiState(vaultName = "Passwords.kdbx", vaultLocation = "content://v0", showPasswordField = true)
+    private val nameButton get() = rule.onNode(SemanticsMatcher("the name with Switch vault as its action") {
+        it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsActions.OnClick) { null }?.label == "Switch vault"
+    } and hasText("Passwords.kdbx"))
+
+    @Test
+    fun `with one vault the name is no button and the link opens another vault`() {
+        show(ready, vaultSheet = vaultSheet(1))
+        nameButton.assertDoesNotExist()
+        rule.onNodeWithText("Open another vault").performClick()
+        assertEquals(1, chooses)
+    }
+
+    @Test
+    fun `with two or three vaults the name is a button that opens the sheet, and the link is gone`() {
+        for (count in 2..3) {
+            val vaultSheet = vaultSheet(count)
+            if (count == 2) show(ready, vaultSheet = vaultSheet)
+            rule.waitForIdle()
+            rule.onNodeWithText("Open another vault").assertDoesNotExist()
+        }
+        nameButton
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button))
+            .assert(SemanticsMatcher("the action reads Switch vault") { it.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].label == "Switch vault" })
+        val touch = nameButton.fetchSemanticsNode().touchBoundsInRoot
+        with(rule.density) { assertTrue("$touch", touch.height.toDp().value >= 47.5f) }
+        nameButton.performClick()
+        rule.onNodeWithTag(VAULT_SHEET_TAG).assertExists()
+        assertEquals(listOf(true), sheetShown)
+        rule.onNodeWithText("Vault 1").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("content://v1"), switched)
+        assertEquals(listOf(true, false), sheetShown)
+    }
+
+    @Test
+    fun `while a file waits for its provider the sheet marks no vault and the current one can be tapped`() {
+        show(LockUiState(vaultName = "Passwords.kdbx", vaultLocation = "content://v0", checking = true, fileWaiting = true), vaultSheet = vaultSheet(2))
+        nameButton.performClick()
+        rule.onNode(hasText("Passwords.kdbx") and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag(VAULT_SHEET_TAG))).performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("content://v0"), switched)
+    }
+
+    @Test
+    fun `the sheet's Open another vault opens the file picker`() {
+        show(ready, vaultSheet = vaultSheet(2))
+        nameButton.performClick()
+        rule.onNodeWithText("Open another vault").performClick()
+        rule.waitForIdle()
+        assertEquals(1, chooses)
+        assertEquals(listOf(true, false), sheetShown)
+    }
+
+    @Test
+    fun `the name button is off while unlocking`() {
+        show(ready.copy(unlocking = true), vaultSheet = vaultSheet(2))
+        nameButton.assertIsNotEnabled()
+    }
+
+    @Test
+    fun `a finishing save hides the name button`() {
+        show(ready, finishingSave = true, vaultSheet = vaultSheet(2))
+        nameButton.assertDoesNotExist()
+    }
+
+    @Test
+    fun `an offered file has no name button`() {
+        show(ready.copy(offered = true, showPasswordField = false), vaultSheet = vaultSheet(2))
+        nameButton.assertDoesNotExist()
+    }
+
+    @Test
+    fun `a session-only file has no name button`() {
+        show(ready.copy(openedFromApp = true), vaultSheet = vaultSheet(2))
+        nameButton.assertDoesNotExist()
+        rule.onNodeWithText("Make it your vault").assertIsEnabled()
+        rule.onNodeWithText("Remove a vault first").assertDoesNotExist()
+    }
+
+    @Test
+    fun `in the light theme the status bar icons stay light over the dark lock screen`() {
+        show(ready, vaultSheet = vaultSheet(2))
+        nameButton.performClick()
+        rule.waitForIdle()
+        org.junit.Assert.assertFalse(org.onekash.kashpass.testing.openedWindowHasDarkStatusIcons())
+    }
+
+    @Test
+    fun `opening the sheet takes the focus from the password field`() {
+        show(ready, vaultSheet = vaultSheet(2))
+        val field = rule.onNode(androidx.compose.ui.test.hasSetTextAction())
+        field.performClick()
+        field.assertIsFocused()
+        nameButton.performClick()
+        rule.waitForIdle()
+        field.assertIsNotFocused()
+    }
+
+    private fun assertSwitchesFrom(message: LockMessage) {
+        show(LockUiState(vaultName = "Passwords.kdbx", vaultLocation = "content://v0", message = message), vaultSheet = vaultSheet(2))
+        nameButton.performClick()
+        rule.onNodeWithText("Vault 1").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("content://v1"), switched)
+    }
+
+    @Test
+    fun `a vault that can't be read can be switched away from`() = assertSwitchesFrom(LockMessage.Unreadable(StorageFailure.IO_FAILURE))
+
+    @Test
+    fun `a damaged vault can be switched away from`() = assertSwitchesFrom(LockMessage.Damaged)
+
+    @Test
+    fun `a refused vault can be switched away from`() = assertSwitchesFrom(LockMessage.Refused(KdfRejection.OutOfBounds(KdfSetting.ARGON2_ITERATIONS, 0UL)))
+
+    @Test
+    fun `an unsupported vault can be switched away from`() = assertSwitchesFrom(LockMessage.Unsupported(UnsupportedReason.FormatVersion(3, 1)))
+
+    @Test
+    fun `an offered file that must wait for a removal says so`() {
+        show(LockUiState(vaultName = "Shared.kdbx", offered = true, offeredBlocked = true), vaultSheet = vaultSheet(3))
+        rule.onNodeWithText("Open this file").assertIsNotEnabled()
+        rule.onNodeWithText("Remove a vault first").assertExists()
+        rule.onNodeWithText("Cancel").performScrollTo().performClick()
+        assertEquals(1, cancelsIncoming)
+    }
+
+    @Test
+    fun `an offered file that is already listed opens, also with three vaults`() {
+        show(LockUiState(vaultName = "Vault 1", offered = true, offeredListed = true), vaultSheet = vaultSheet(3))
+        rule.onNodeWithText("Another app sent this file. It's already one of your vaults.").assertExists()
+        rule.onNodeWithText("Remove a vault first").assertDoesNotExist()
+        rule.onNodeWithText("Open this file").performScrollTo().performClick()
+        assertEquals(1, opensOffered)
+    }
+
+    @Test
+    fun `with three vaults a session-only file can't become a fourth`() {
+        show(ready.copy(vaultName = "Shared.kdbx", openedFromApp = true), vaultSheet = vaultSheet(3))
+        rule.onNodeWithText("Make it your vault").assertIsNotEnabled()
+        rule.onNodeWithText("Remove a vault first").assertExists()
+        rule.onNodeWithText("Unlock").performScrollTo().performClick()
+        assertEquals("it still opens for this session", 1, unlocks)
+    }
+
+    @Test
+    fun `removing down to one vault turns the button back into the link`() {
+        val vaultSheet = vaultSheet(2)
+        show(ready, vaultSheet = vaultSheet)
+        nameButton.performClick()
+        rule.removeInSheet("Vault 1")
+        rule.waitForIdle()
+        rule.onNodeWithTag(VAULT_SHEET_TAG).assertDoesNotExist()
+        nameButton.assertDoesNotExist()
+        rule.onNodeWithText("Open another vault").assertExists()
     }
 }

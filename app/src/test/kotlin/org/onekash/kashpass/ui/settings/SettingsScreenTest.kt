@@ -12,6 +12,13 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.onekash.kashpass.ui.components.VaultSheetViewModel
+import org.onekash.kashpass.ui.components.VAULT_SHEET_TAG
+import org.onekash.kashpass.testing.FakeVaultFiles
+import org.onekash.kashpass.platform.RememberedVault
+import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.compose.ui.test.onNodeWithTag
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,7 +35,7 @@ class SettingsScreenTest {
 
     private val calls = mutableListOf<String>()
 
-    private fun show(status: BiometricStatus, isFile: Boolean = true, failed: Boolean = false, applying: Boolean = false, biometricShown: Boolean = true) = rule.setContent {
+    private fun show(status: BiometricStatus, isFile: Boolean = true, failed: Boolean = false, applying: Boolean = false, biometricShown: Boolean = true, sessionOnly: Boolean = false, vaultSheet: VaultSheetViewModel? = null) = rule.setContent {
         KashPassTheme {
             SettingsScreen(
                 state = SettingsUiState(
@@ -38,6 +45,7 @@ class SettingsScreenTest {
                     biometricFailed = failed,
                     applying = applying,
                     biometricShown = biometricShown,
+                    sessionOnly = sessionOnly,
                 ),
                 biometricNoun = "fingerprint",
                 onBack = { calls += "back" },
@@ -47,6 +55,8 @@ class SettingsScreenTest {
                 onBackups = { calls += "backups" },
                 onChooseFile = { calls += "choose" },
                 onAbout = { calls += "about" },
+                vaultSheet = vaultSheet,
+                onSwitchVault = { calls += "switch:$it" },
             )
         }
     }
@@ -157,5 +167,59 @@ class SettingsScreenTest {
         show(BiometricStatus.Off, biometricShown = false)
         rule.onNodeWithText("Biometric unlock").assertDoesNotExist()
         rule.onNodeWithText("Vault backups").assertExists()
+    }
+
+    private val files = FakeVaultFiles()
+
+    private fun vaultSheet(count: Int): VaultSheetViewModel {
+        files.vault = RememberedVault("content://v0", "Passwords.kdbx")
+        files.others = (1 until count).map { RememberedVault("content://v$it", "Vault $it") }
+        return VaultSheetViewModel(files, MutableStateFlow(false))
+    }
+
+    @Test
+    fun `with one vault the row opens another vault and there is no sheet`() {
+        show(BiometricStatus.Off, vaultSheet = vaultSheet(1))
+        rule.onNodeWithText("Switch vault").assertDoesNotExist()
+        rule.onNodeWithText("Open another vault").performClick()
+        rule.onNodeWithTag(VAULT_SHEET_TAG).assertDoesNotExist()
+        assertEquals(listOf("choose"), calls)
+    }
+
+    @Test
+    fun `with two vaults the row opens the sheet, and a vault in it switches`() {
+        show(BiometricStatus.Off, vaultSheet = vaultSheet(2))
+        rule.onNodeWithText("Open another vault").assertDoesNotExist()
+        rule.onNodeWithText("Switch vault").performClick()
+        rule.onNodeWithText("Passwords.kdbx").performClick()
+        assertEquals("the open vault's row only closes the sheet", emptyList<String>(), calls)
+        rule.onNodeWithTag(VAULT_SHEET_TAG).assertDoesNotExist()
+        rule.onNodeWithText("Switch vault").performClick()
+        rule.onNodeWithText("Vault 1").performClick()
+        assertEquals(listOf("switch:content://v1"), calls)
+    }
+
+    @Test
+    fun `the sheet's status bar icons follow the light theme`() {
+        show(BiometricStatus.Off, vaultSheet = vaultSheet(2))
+        rule.onNodeWithText("Switch vault").performClick()
+        rule.waitForIdle()
+        assertTrue(org.onekash.kashpass.testing.openedWindowHasDarkStatusIcons())
+    }
+
+    @Test
+    fun `the sheet's Open another vault does what the row does with one vault`() {
+        show(BiometricStatus.Off, vaultSheet = vaultSheet(2))
+        rule.onNodeWithText("Switch vault").performClick()
+        rule.onNodeWithText("Open another vault").performClick()
+        assertEquals(listOf("choose"), calls)
+    }
+
+    @Test
+    fun `with a session-only file open, the vault the lock returns to can be switched to`() {
+        show(BiometricStatus.Off, sessionOnly = true, vaultSheet = vaultSheet(2))
+        rule.onNodeWithText("Switch vault").performClick()
+        rule.onNodeWithText("Passwords.kdbx").performClick()
+        assertEquals(listOf("switch:content://v0"), calls)
     }
 }

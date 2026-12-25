@@ -2,7 +2,7 @@ Open and edit your KeePass vault on your phone. Changes save to the same file yo
 
 <b>No internet access</b>
 <ul>
-<li>Without the internet permission, Android blocks KashPass from opening network connections</li>
+<li>KashPass has no internet permission, so Android blocks it from opening network connections</li>
 <li>No accounts, analytics, ads or tracking</li>
 </ul>
 
@@ -17,12 +17,14 @@ Open and edit your KeePass vault on your phone. Changes save to the same file yo
 <b>Features</b>
 <ul>
 <li>Opens KDBX 4.0 and 4.1 vaults</li>
+<li>Keeps up to three vaults, one unlocked at a time</li>
 <li>Unlocks with a password, key file, fingerprint or face</li>
 <li>Searches entries and copies fields</li>
 <li>Clears copied values after 30 seconds, later if Android has stopped KashPass</li>
 <li>Adds, edits and deletes entries, with history and recycle bin</li>
 <li>Organizes entries with groups and tags</li>
 <li>Shows an entry's previous passwords</li>
+<li>Opens text attachments, such as recovery codes and keys</li>
 <li>Generates passwords from characters or words</li>
 <li>Shows one-time codes (TOTP) and sets them up from a QR code or key</li>
 <li>Locks when the screen turns off or one minute after you leave the app</li>
@@ -32,11 +34,11 @@ Open and edit your KeePass vault on your phone. Changes save to the same file yo
 <ul>
 <li>Never writes decrypted data to storage or logs</li>
 <li>Blocks screenshots and other apps' overlays</li>
-<li>Refuses unsafe or weakened unlock settings</li>
+<li>Refuses vault files with unsafe or weakened encryption settings</li>
 </ul>
 
 <b>Not included</b>
-Autofill, sync servers, creating vaults, KDBX 3, opening attachments, HOTP and Steam codes.
+Autofill, sync servers, creating vaults, KDBX 3, opening attachments other than text, HOTP and Steam codes.
 
 Requires Android 12 or later and a KDBX 4 vault.
 

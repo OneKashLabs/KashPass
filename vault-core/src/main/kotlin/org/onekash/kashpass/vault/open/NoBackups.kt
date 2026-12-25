@@ -19,8 +19,10 @@ internal object NoBackups : BackupStore {
     override suspend fun add(location: String, bytes: ByteArray, kind: BackupKind) = BackupResult.Failed
     override suspend fun list(location: String) = emptyList<BackupInfo>()
     override suspend fun read(location: String, id: String): ByteArray? = null
-    override suspend fun keepNewest(location: String, count: Int) = 0
+    override suspend fun keepNewest(count: Int) = 0
+    override suspend fun otherCounts(location: String) = emptyList<Int>()
     override suspend fun delete(location: String, id: String) = BackupDeletion.NotFound
+    override suspend fun deleteAll(location: String) = true
 }
 
 /** A marker store that never has a marker. */

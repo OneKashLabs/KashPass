@@ -38,6 +38,8 @@ data class BackupsUiState(
     val slow: Boolean = false,
     /** How many copies each vault keeps. */
     val keep: Int = BackupRetention.DEFAULT_KEEP,
+    /** How many copies each other vault has; a lower count removes theirs too. */
+    val others: List<Int> = emptyList(),
     /** A save is unverified (its save marker is pending), so no copy can be deleted. */
     val pinned: Boolean = false,
     /** False for a backup opened read-only: the count and the copies belong to the file itself. */
@@ -51,9 +53,12 @@ data class BackupsUiState(
     val applying: Boolean = false,
     /** Copies hidden by a staged delete; the Undo snackbar shows above 0. */
     val undo: Int = 0,
-    /** Why a staged delete was refused when it ran; null once shown. */
+    /** Why a staged delete or a change to the count was refused; null once shown. */
     val notice: BackupsNotice? = null,
 ) {
+    /** Returns how many copies of this and the other vaults keeping only [next] removes. */
+    fun removedBy(next: Int): Int = (others + (items?.size ?: 0)).sumOf { (it - next).coerceAtLeast(0) }
+
     /** True when the count takes a change: the file itself, copies listed, nothing applying. */
     val canChangeBackups: Boolean get() = isFile && items != null && !applying
 
@@ -67,13 +72,16 @@ data class BackupsUiState(
 /** A copy to open from the lock screen with the password typed there; [slow] when it is slow. */
 data class PasswordTarget(val backup: BackupInfo, val slow: SlowKdf?)
 
-/** Why a staged delete was refused when it ran. */
+/** Why a staged delete or a change to the count was refused when it ran. */
 enum class BackupsNotice {
     /** A save started and isn't verified yet; nothing is deleted until it is. */
     PINNED,
 
     /** The copy couldn't be deleted. */
     FAILED,
+
+    /** The other vaults' copies couldn't be counted, so the count and every copy stay. */
+    KEEP_FAILED,
 }
 
 /**
@@ -100,6 +108,9 @@ class BackupsViewModel(
 
     // The store's copies, newest first; the sheet shows them less the staged and committing ones.
     private var listed: List<BackupInfo>? = null
+
+    // The vault the sheet shows; a list read for another one is dropped.
+    private var shownLocation: String? = null
 
     // Swiped copies Undo can bring back, by id, with the location taken when each was swiped.
     private val staged = LinkedHashMap<String, String>()
@@ -130,16 +141,20 @@ class BackupsViewModel(
     /** Opens the sheet for the open vault and loads its backups, newest first. */
     fun show() {
         val unlocked = sessions.current.value ?: return
+        if (shownLocation != unlocked.location) listed = null
+        shownLocation = unlocked.location
         mutable.value = BackupsUiState(keep = backups.keep(), isFile = unlocked.backup == null, applying = inFlight > 0)
         viewModelScope.launch { reload(unlocked.location) }
     }
 
     private suspend fun reload(location: String) {
+        if (location != shownLocation) return
         val read = ++listReads
         val copies = opener.backups(location)
+        val others = backups.otherCounts(location)
         if (read != listReads) return
         listed = copies
-        mutable.update { it?.copy(items = visible(), pinned = backups.pinned()) }
+        mutable.update { it?.copy(items = visible(), others = others ?: it.others, pinned = backups.pinned()) }
     }
 
     /** Saves [count] by [BackupSettings.setKeep]; [confirmed] is the removal shown. */
@@ -154,7 +169,7 @@ class BackupsViewModel(
                 when (val change = backups.setKeep(count, confirmed)) {
                     is BackupChange.Done -> mutable.update { it?.copy(keep = change.keep, askKeep = null) }
                     is BackupChange.Recount -> mutable.update { it?.copy(askKeep = count) }
-                    null -> Unit
+                    null -> if (sessions.current.value?.location == location) mutable.update { it?.copy(askKeep = null, notice = BackupsNotice.KEEP_FAILED) }
                 }
                 reload(location)
             } finally {
@@ -225,16 +240,18 @@ class BackupsViewModel(
         }
         if (mutable.value != null) reload(batch.values.first())
         committing -= batch.keys
-        mutable.update { it?.copy(items = visible(), notice = notice ?: it.notice) }
+        mutable.update { it?.copy(items = visible(), notice = notice?.takeIf { batch.values.first() == shownLocation } ?: it.notice) }
     }
 
     /** Opens [backup] read-only in place of the file. */
     fun select(backup: BackupInfo) {
-        if (sessions.current.value == null) return
+        val shown = sessions.current.value ?: return
         mutable.update { it?.copy(opening = true, failed = false, oldPassword = false, passwordTarget = null, damaged = false, slow = false) }
         viewModelScope.launch {
             // The copy on screen replaces the file's session; a staged delete runs first.
             commitNow()
+            // A lock during the delete closed the sheet; another vault can be open by now.
+            if (sessions.current.value?.token !== shown.token) return@launch
             when (val result = saves.openBackup(backup)) {
                 is OpenResult.Unlocked -> close()
                 OpenResult.BackupDamaged -> mutable.update { it?.copy(opening = false, damaged = true) }

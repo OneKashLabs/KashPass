@@ -81,7 +81,7 @@ class BackupSettingsTest {
         copies(4)
         state.keep = 3
         // The screen counted 3 copies and showed "Removes 1"; a save added a fourth since.
-        assertEquals(BackupChange.Recount(4), settings.setKeep(2, confirmed = 1))
+        assertEquals(BackupChange.Recount(2), settings.setKeep(2, confirmed = 1))
         assertEquals(4, backups.list(loc).size)
         assertEquals(3, settings.keep())
     }

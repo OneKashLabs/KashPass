@@ -300,7 +300,7 @@ class SaveCoordinatorTest {
             unlockWith(FakeVaultStorage(), TestVaults.bytes(aesRounds = 1_000UL))
             val opener = FakeVaultOpener().apply { hold() }
             val coordinator = SaveCoordinator(sessions, FakeVaultSaver(), opener, scope)
-            val locker = LockController(sessions, scope, { 0L }, coordinator)
+            val locker = LockController(sessions, scope, { 0L }, coordinator) { "Passwords.kdbx" }
             val running = async { call(coordinator) }
             awaitHeld(opener)
             locker.lock()
@@ -324,7 +324,7 @@ class SaveCoordinatorTest {
             }
             awaitHeld(opener)
             // The lock's cancel comes first; the caller's own cancel lands before the call resumes.
-            if (withLock) LockController(sessions, scope, { 0L }, coordinator).lock()
+            if (withLock) LockController(sessions, scope, { 0L }, coordinator) { "Passwords.kdbx" }.lock()
             running.cancel()
             val thrown = runCatching { withTimeout(10_000) { running.await() } }.exceptionOrNull()
             assertTrue("with a lock: $withLock, got $thrown", thrown is CancellationException)
@@ -583,6 +583,56 @@ class SaveCoordinatorChoicesTest {
         assertEquals(org.onekash.kashpass.vault.storage.DeleteResult.DELETED, coordinator.deleteCopy(made))
         val kept = storage.createDocument("Other.kdbx", deletable = false)
         assertEquals(org.onekash.kashpass.vault.storage.DeleteResult.UNSUPPORTED, coordinator.deleteCopy(kept))
+    }
+
+    @Test
+    fun `a file that held something before the copy is never deleted`() = runBlocking<Unit> {
+        val existing = storage.createDocument("Work.kdbx")
+        storage.put(existing, TestVaults.bytes(aesRounds = 1_000UL))
+        assertFalse(coordinator.leftByCopy(existing))
+        assertEquals(org.onekash.kashpass.vault.storage.DeleteResult.UNSUPPORTED, coordinator.deleteCopy(existing))
+        // The same file as the target of a copy that fails.
+        val unlocked = unlock()
+        saver.result = { vault, prepared -> SaveResult.Conflict(vault, prepared) }
+        coordinator.save(unlocked.session.opened.document).await()
+        saver.copyResult = { org.onekash.kashpass.vault.save.CopyResult.Failed(it) }
+        coordinator.saveCopy(existing)
+        assertFalse(coordinator.leftByCopy(existing))
+        assertTrue(storage.bytes(existing)!!.isNotEmpty())
+    }
+
+    @Test
+    fun `a file a copy was cut off in is deleted, although it isn't empty`() = runBlocking<Unit> {
+        val unlocked = unlock()
+        saver.result = { vault, prepared -> SaveResult.Conflict(vault, prepared) }
+        coordinator.save(unlocked.session.opened.document).await()
+        val copy = storage.createDocument("Vault (phone).kdbx")
+        saver.copyResult = {
+            storage.put(it, byteArrayOf(1, 2, 3))
+            org.onekash.kashpass.vault.save.CopyResult.Failed(it)
+        }
+        coordinator.saveCopy(copy)
+        assertTrue(coordinator.leftByCopy(copy))
+        assertEquals(org.onekash.kashpass.vault.storage.DeleteResult.DELETED, coordinator.deleteCopy(copy))
+    }
+
+    @Test
+    fun `a saved copy picked again after a lock is never deleted, nor is one cut off earlier`() = runBlocking<Unit> {
+        for (result in listOf<(String) -> org.onekash.kashpass.vault.save.CopyResult>({ org.onekash.kashpass.vault.save.CopyResult.Saved("Copy.kdbx") }, { org.onekash.kashpass.vault.save.CopyResult.Failed(it) })) {
+            val unlocked = unlock()
+            saver.result = { vault, prepared -> SaveResult.Conflict(vault, prepared) }
+            coordinator.save(unlocked.session.opened.document).await()
+            val copy = storage.createDocument("Copy.kdbx")
+            saver.copyResult = {
+                storage.put(it, byteArrayOf(1, 2, 3))
+                result(it)
+            }
+            coordinator.saveCopy(copy)
+            coordinator.cancelRunning()
+            sessions.lock()
+            assertNull("nothing left to copy", coordinator.saveCopy(copy))
+            assertFalse(coordinator.leftByCopy(copy))
+        }
     }
 }
 

@@ -13,6 +13,7 @@ import org.onekash.kashpass.ui.format.SaveChoice
 import org.onekash.kashpass.ui.format.SaveProblem
 import org.onekash.kashpass.session.FileDetails
 import org.onekash.kashpass.testing.TouchModeRule
+import org.onekash.kashpass.testing.assertOpenedWindowProtected
 import org.onekash.kashpass.ui.theme.KashPassTheme
 import org.onekash.kashpass.vault.save.SaveResult
 import org.onekash.kashpass.vault.testing.FakeVaultSaver
@@ -91,5 +92,12 @@ class SaveProblemSheetTest {
         rule.onNodeWithText("Retry").assertIsNotEnabled()
         rule.onNodeWithText("Save as copy").assertIsNotEnabled()
         rule.onNodeWithText("Keep editing").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `only accessibility tools can read the save problem sheet`() {
+        show(SaveResult.WriteFailed(vault, prepared))
+        rule.waitForIdle()
+        assertOpenedWindowProtected()
     }
 }

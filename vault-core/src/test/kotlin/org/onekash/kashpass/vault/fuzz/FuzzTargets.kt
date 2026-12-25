@@ -100,6 +100,12 @@ internal object FuzzTargets {
         check(ContainerDecode.decode(file(data), PASSWORD_HASH, null, LIMITS, Int.MAX_VALUE, maxHeapBytes = HEAP, derive = fixedKey), data.size)
     }
 
+    /** One-time code text ([ContentTargets.otp]), as UTF-8. */
+    fun otp(data: ByteArray) = timed(data.size) { ContentTargets.otp(String(data, Charsets.UTF_8)) }
+
+    /** An attachment's bytes ([ContentTargets.attachment]). */
+    fun attachment(data: ByteArray) = timed(data.size) { ContentTargets.attachment(data) }
+
     /** An inner header followed by anything. */
     fun innerHeader(data: ByteArray) = timed(data.size) {
         try {

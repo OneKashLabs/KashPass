@@ -17,10 +17,16 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.onekash.kashpass.session.BackupChange
+import org.onekash.kashpass.session.BackupSettings
+import org.onekash.kashpass.session.SessionHolder
+import org.onekash.kashpass.session.Unlocked
 import org.onekash.kashpass.vault.backup.BackupDeletion
 import org.onekash.kashpass.vault.backup.BackupKind
 import org.onekash.kashpass.vault.backup.BackupResult
 import org.onekash.kashpass.vault.backup.Sha256
+import org.onekash.kashpass.vault.testing.FakeVaultStateStore
+import org.onekash.kashpass.vault.testing.TestVaults
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
@@ -84,9 +90,9 @@ class FileBackupStoreTest {
             store.add(loc, byteArrayOf(it.toByte()), BackupKind.OPENED)
             clock += Duration.ofMinutes(1)
         }
-        assertEquals(3, store.keepNewest(loc, 2))
+        assertEquals(3, store.keepNewest(2))
         assertEquals(2, store.list(loc).size)
-        assertEquals(0, store.keepNewest("content://never/seen", 1))
+        assertEquals(0, store.keepNewest(2))
     }
 
     @Test
@@ -98,7 +104,7 @@ class FileBackupStoreTest {
             clock += Duration.ofMinutes(1)
         }
         assertEquals(3, store.list(loc).size)
-        assertEquals(0, store.keepNewest(loc, 1))
+        assertEquals(0, store.keepNewest(1))
         store.pruneAll()
         assertEquals(3, store.list(loc).size)
         pinned.clear()
@@ -180,12 +186,12 @@ class FileBackupStoreTest {
         }
         folder().setWritable(false)
         try {
-            assertEquals(0, store.keepNewest(loc, 1))
+            assertEquals(0, store.keepNewest(1))
             assertEquals(3, store.list(loc).size)
         } finally {
             folder().setWritable(true)
         }
-        assertEquals(2, store.keepNewest(loc, 1))
+        assertEquals(2, store.keepNewest(1))
     }
 
     @Test
@@ -266,5 +272,97 @@ class FileBackupStoreTest {
         // Whichever ran first, two copies remain and the oldest is gone or deleted: never three.
         assertEquals(2, store.list(loc).size)
         assertFalse(store.list(loc).any { it.id == oldest } && store.list(loc).any { it.id == middle })
+    }
+
+    private suspend fun addThree(location: String = loc) = repeat(3) {
+        store.add(location, byteArrayOf(it.toByte()), BackupKind.OPENED)
+        clock += Duration.ofMinutes(1)
+    }
+
+    @Test
+    fun `deleteAll removes every copy, the newest and leftovers included, while a save is unverified, and only this vault's`() = runBlocking<Unit> {
+        val other = "content://other/doc"
+        addThree()
+        addThree(other)
+        File(folder(), "1-opened-${"0".repeat(64)}.kdbx.tmp").writeText("partial")
+        pinned += Sha256.ofLocation(loc)
+        assertTrue(store.deleteAll(loc))
+        assertFalse(folder().exists())
+        assertEquals(emptyList<Any>(), store.list(loc))
+        assertEquals(3, store.list(other).size)
+        assertTrue("nothing left to delete", store.deleteAll(loc))
+    }
+
+    @Test
+    fun `a copy deleteAll can't delete reports false, keeps the newer ones, and a second call finishes`() = runBlocking<Unit> {
+        addThree()
+        // A directory with a file in it, named as the second oldest copy, can't be deleted.
+        val stuck = File(folder(), store.list(loc)[1].id)
+        val newest = store.list(loc).first().id
+        stuck.delete()
+        val inside = File(stuck, "x").also { stuck.mkdir(); it.writeText("x") }
+        assertFalse(store.deleteAll(loc))
+        assertEquals(setOf(stuck.name, newest), folder().list()!!.toSet())
+        inside.delete()
+        assertTrue(store.deleteAll(loc))
+        assertFalse(folder().exists())
+    }
+
+    @Test
+    fun `deleteAll waits for an add that is running and leaves no copy of it`() = runBlocking<Unit> {
+        val adding = java.util.concurrent.CountDownLatch(1)
+        val go = java.util.concurrent.CountDownLatch(1)
+        val slow = FileBackupStore(root, Dispatchers.IO) {
+            adding.countDown()
+            go.await()
+            clock
+        }
+        val add = async(Dispatchers.IO) { slow.add(loc, byteArrayOf(1), BackupKind.OPENED) }
+        adding.await()
+        val deleted = async(Dispatchers.IO) { slow.deleteAll(loc) }
+        kotlinx.coroutines.delay(100)
+        assertFalse("waits for the add", deleted.isCompleted)
+        go.countDown()
+        assertTrue(add.await() is BackupResult.Added)
+        assertTrue(deleted.await())
+        assertFalse(folder().exists())
+    }
+
+    @Test
+    fun `copies that can't be counted are not trimmed`() = runBlocking<Unit> {
+        val other = "content://other/document/2"
+        assertEquals(emptyList<Int>(), store.otherCounts(loc))
+        store.add(other, byteArrayOf(1), BackupKind.OPENED)
+        assertEquals(listOf(1), store.otherCounts(loc))
+        val folder = File(root, Sha256.ofLocation(other))
+        folder.setReadable(false)
+        try {
+            assertNull(store.otherCounts(loc))
+        } finally {
+            folder.setReadable(true)
+        }
+    }
+
+    @Test
+    fun `a lower count asks about every vault's copies and then trims them all`() = runBlocking<Unit> {
+        val other = "content://other/document/2"
+        keep = 10
+        for ((location, copies) in listOf(loc to 4, other to 10)) {
+            repeat(copies) {
+                store.add(location, byteArrayOf(it.toByte()), BackupKind.OPENED)
+                clock += Duration.ofMinutes(1)
+            }
+        }
+        val state = FakeVaultStateStore().apply { saveBackupKeep(10) }
+        val sessions = SessionHolder()
+        val opened = TestVaults.unlock(TestVaults.bytes(aesRounds = 1_000UL))
+        sessions.set(Unlocked(loc, opened.session, opened.kdf, false))
+        val settings = BackupSettings(state, store, sessions) { false }
+        assertEquals(listOf(10), settings.otherCounts(loc))
+        assertEquals("the open vault's one copy confirmed", BackupChange.Recount(8), settings.setKeep(3, confirmed = 1))
+        assertEquals(listOf(4, 10), listOf(loc, other).map { store.list(it).size })
+        assertEquals(10, settings.keep())
+        assertEquals(BackupChange.Done(3, 3), settings.setKeep(3, confirmed = 8))
+        assertEquals(listOf(3, 3), listOf(loc, other).map { store.list(it).size })
     }
 }

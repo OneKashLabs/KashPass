@@ -34,8 +34,8 @@ import org.onekash.kashpass.vault.testing.TestVaults
 import org.robolectric.RobolectricTestRunner
 
 /**
- * Random sequences of unlock, background, foreground, picker, screen off, lock, time passing, a
- * frozen process and held saves against [LockController] with a [SaveCoordinator] over
+ * Random sequences of unlock, background, start, foreground, picker, screen off, lock, time
+ * passing, a frozen process and held saves against [LockController] with a [SaveCoordinator] over
  * [FakeVaultSaver], on virtual time. A model of the lock rules predicts after each event whether
  * the vault is unlocked, whether the lock covers it, the problem and the lost change; when locked,
  * no session remains open.
@@ -58,6 +58,9 @@ class LockControllerProperties {
         data object Unlock : Event
         data object Background : Event
         data object Foreground : Event
+
+        /** The activity starts, with or without window focus. */
+        data object Start : Event
         data object PickerOpened : Event
         data object PickerClosed : Event
         data object ScreenOff : Event
@@ -70,7 +73,7 @@ class LockControllerProperties {
 
     enum class Outcome { SAVED, WRITE_FAILED, MAYBE_DAMAGED, THROWS, ERROR }
 
-    private class Away(val start: Long, val allowance: Long, val picker: Boolean)
+    private class Away(val start: Long, val allowance: Long, val picker: Boolean, var locked: Boolean = false)
 
     private class Rig(private val counts: MutableMap<String, Int>) : AutoCloseable {
         private val scope = TestScope(StandardTestDispatcher())
@@ -81,7 +84,7 @@ class LockControllerProperties {
         // only.
         private val saves = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
         private val coordinator = SaveCoordinator(sessions, saver, FakeVaultOpener(), saves, compute = StandardTestDispatcher(scope.testScheduler))
-        private val controller = LockController(sessions, scope, { scope.testScheduler.currentTime + frozen }, coordinator)
+        private val controller = LockController(sessions, scope, { scope.testScheduler.currentTime + frozen }, coordinator) { "Passwords.kdbx" }
         private var held = false
         private val opened = mutableListOf<VaultSession>()
 
@@ -102,6 +105,7 @@ class LockControllerProperties {
         private var lockCause = ""
 
         init {
+            controller.onForeground()
             unlockNow()
         }
 
@@ -109,27 +113,30 @@ class LockControllerProperties {
 
         fun apply(event: Event) {
             when (event) {
-                Event.Unlock -> if (!unlocked && !covering && away == null) {
+                Event.Unlock -> if (!unlocked && !covering) {
                     unlockNow()
-                    count("unlocked again")
+                    count(if (away == null) "unlocked again" else "unlocked while away")
+                    if (away != null) startAway()
                 }
                 Event.Background -> {
                     controller.onBackground()
                     if (away == null) {
-                        val allowance = if (picker) LockController.PICKER_TIMEOUT_MS else LockController.TIMEOUT_MS
-                        away = Away(elapsed(), allowance, picker)
-                        timerAt = now + allowance
+                        startAway()
                     } else {
                         count("second background keeps the first start")
                     }
+                }
+                Event.Start -> {
+                    controller.lockIfDue()
+                    away?.let { a -> if (due(a)) lockOnce(a, "start after the allowance") }
                 }
                 Event.Foreground -> {
                     controller.onForeground()
                     timerAt = null
                     away?.let { a ->
                         away = null
-                        if (elapsed() - a.start >= a.allowance) {
-                            lock(if (a.picker) "return after the picker allowance" else "return after the allowance")
+                        if (due(a)) {
+                            lockOnce(a, if (a.picker) "return after the picker allowance" else "return after the allowance")
                         } else if (unlocked) {
                             count("return before the allowance keeps the vault")
                         }
@@ -200,6 +207,21 @@ class LockControllerProperties {
             check()
         }
 
+        private fun startAway() {
+            val allowance = if (picker) LockController.PICKER_TIMEOUT_MS else LockController.TIMEOUT_MS
+            away = Away(elapsed(), allowance, picker)
+            timerAt = now + allowance
+        }
+
+        private fun due(a: Away) = elapsed() - a.start >= a.allowance
+
+        // An away period locks once.
+        private fun lockOnce(a: Away, cause: String) {
+            if (a.locked) return
+            a.locked = true
+            lock(cause)
+        }
+
         // The controller's lock(): an immediate lock with no save running, otherwise a cover that
         // waits for the saves or SAVE_WAIT_MS.
         private fun lock(cause: String) {
@@ -242,7 +264,7 @@ class LockControllerProperties {
                     finish(LostChange.MAYBE_NOT_SAVED)
                 } else {
                     timerAt = null
-                    lock(if (away?.picker == true) "timer after the picker allowance" else "timer")
+                    away?.let { lockOnce(it, if (it.picker) "timer after the picker allowance" else "timer") }
                 }
                 check()
             }
@@ -253,7 +275,7 @@ class LockControllerProperties {
         private fun check() {
             assertEquals("unlocked", unlocked, sessions.current.value != null)
             assertEquals("covering", covering, controller.covering.value)
-            assertEquals("lost change", lost, controller.lostChange.value)
+            assertEquals("lost change", lost, controller.lostChange.value?.change)
             if (!covering) assertEquals("problem", problem, coordinator.lastProblem != null)
             if (unlocked) {
                 // Every session shown, including those a save result swapped in.
@@ -288,7 +310,7 @@ class LockControllerProperties {
 
         val TIMES = listOf(1_000L, 29_999L, 30_000L, 30_001L, 59_999L, 60_000L, 60_001L, 119_999L, 120_000L, 120_001L, 200_000L)
 
-        val EVENTS: Arb<List<Event>> = Arb.list(Arb.bind(Arb.int(0..94), Arb.int(0..1_000)) { k, p -> event(k, p) }, 1..30)
+        val EVENTS: Arb<List<Event>> = Arb.list(Arb.bind(Arb.int(0..100), Arb.int(0..1_000)) { k, p -> event(k, p) }, 1..30)
 
         fun event(k: Int, p: Int): Event = when {
             k < 8 -> Event.Unlock
@@ -301,6 +323,7 @@ class LockControllerProperties {
             k < 64 -> Event.Time(TIMES[p % TIMES.size])
             k < 70 -> Event.Freeze(TIMES[p % TIMES.size])
             k < 83 -> Event.Save
+            k >= 95 -> Event.Start
             else -> Event.Release(Outcome.entries[p % Outcome.entries.size])
         }
 
@@ -309,7 +332,8 @@ class LockControllerProperties {
             "return before the allowance keeps the vault", "second background keeps the first start", "screen off", "explicit lock",
             "covered: screen off", "covered: explicit lock", "covered: timer", "covered lock ended with the save",
             "lock after SAVE_WAIT_MS (screen off)", "save asked for during a lock", "not saved: refused", "not saved: WRITE_FAILED",
-            "not saved: THROWS", "not saved: MAYBE_DAMAGED", "not saved: ERROR", "not saved: problem pending", "unlocked again", "frozen",
+            "not saved: THROWS", "not saved: MAYBE_DAMAGED", "not saved: ERROR", "not saved: problem pending", "unlocked again", "unlocked while away",
+            "start after the allowance", "frozen",
         )
     }
 }

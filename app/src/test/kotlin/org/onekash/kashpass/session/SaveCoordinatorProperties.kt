@@ -169,7 +169,7 @@ class SaveCoordinatorProperties {
             scope,
             compute = io,
         )
-        private val controller = LockController(sessions, scope, { scope.testScheduler.currentTime }, coordinator)
+        private val controller = LockController(sessions, scope, { scope.testScheduler.currentTime }, coordinator) { "Passwords.kdbx" }
         private val events = mutableListOf<SaveResult>()
         private val launched = mutableListOf<Deferred<OpenResult?>>()
         // Reloads issued since the last run.

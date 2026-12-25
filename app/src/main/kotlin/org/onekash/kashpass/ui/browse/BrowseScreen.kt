@@ -38,12 +38,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import org.onekash.kashpass.ui.components.dimBehindMenu
 import org.onekash.kashpass.ui.components.InlineDeleteConfirm
 import org.onekash.kashpass.ui.components.RevealedRow
 import org.onekash.kashpass.ui.components.SwipeRevealRow
@@ -154,8 +152,8 @@ fun BrowseScreen(
     onConfirmCopy: (EntryField) -> Boolean = { false },
     onCancelCopy: () -> Unit = {},
     onSaveAsNewFile: () -> Unit = {},
-    /** The remembered vault that Save as new file puts a copy in place of, or null. */
-    saveAsNewReplaces: String? = null,
+    /** True while the vault list is full, so a new file's copy isn't opened. */
+    saveAsNewStays: Boolean = false,
     onCloseBackup: () -> Unit = {},
     onAcceptOlderFile: () -> Unit = {},
     onDismissBytesAfterEnd: () -> Unit = {},
@@ -172,6 +170,9 @@ fun BrowseScreen(
     onTogglePrevious: () -> Unit = {},
     onTogglePreviousReveal: (index: Int) -> Unit = {},
     onCopyPrevious: (index: Int) -> Boolean = { false },
+    onOpenAttachment: (name: String) -> Unit = {},
+    onCloseAttachment: () -> Unit = {},
+    onCopyAttachment: () -> Boolean = { false },
     listPosition: ListPosition = rememberListPosition(),
 ) {
     listPosition.Follow(state)
@@ -227,14 +228,8 @@ fun BrowseScreen(
 
     var menuShown by remember { mutableStateOf(false) }
     var topRowHeight by remember { mutableStateOf(0) }
-    val dim = animateFloatAsState(if (menuShown) MENU_DIM else 0f, label = "menu dim")
-    val dimColor = MaterialTheme.colorScheme.scrim
     Scaffold(
-        // Both states are read only while drawing, so the fade builds nothing again.
-        modifier = Modifier.drawWithContent {
-            drawContent()
-            if (dim.value > 0f) drawRect(dimColor, topLeft = Offset(0f, topRowHeight.toFloat()), alpha = dim.value)
-        },
+        modifier = Modifier.dimBehindMenu(menuShown) { topRowHeight.toFloat() },
         topBar = {
             BrowseTopRow(
                 state = state,
@@ -276,7 +271,7 @@ fun BrowseScreen(
                 LaunchedEffect(Unit) { onOfferShown() }
                 BiometricOfferCard(offerNoun, state.enabling, onTurnOnBiometric, onDismissOffer)
             }
-            state.readOnly?.let { ReadOnlyBannerRow(it, state.now, !state.working, saveAsNewReplaces, onSaveAsNewFile, onCloseBackup) }
+            state.readOnly?.let { ReadOnlyBannerRow(it, state.now, !state.working, saveAsNewStays, onSaveAsNewFile, onCloseBackup) }
             state.olderThan?.let { OlderFileBannerRow(it, !state.working, onAcceptOlderFile) }
             state.weakKdf?.let { WeakBanner(it, onDismissWeakWarning) }
             if (state.bytesAfterEnd) BytesAfterEndRow(onDismissBytesAfterEnd)
@@ -299,6 +294,10 @@ fun BrowseScreen(
         if (state.working) LinearProgressIndicator(Modifier.padding(top = padding.calculateTopPadding()).fillMaxWidth())
     }
 
+    // Says in the snackbar whether a copy worked.
+    fun announce(done: Boolean, copied: String, failed: String) {
+        scope.launch { snackbar.showMessage(if (done) copied else failed, dismiss) }
+    }
     state.openEntry?.let { details ->
         EntrySheet(
             details = details,
@@ -316,8 +315,7 @@ fun BrowseScreen(
                 }
             },
             onConfirmCopy = { field, copied, failed ->
-                val message = if (onConfirmCopy(field)) copied else failed
-                scope.launch { snackbar.showMessage(message, dismiss) }
+                announce(onConfirmCopy(field), copied, failed)
             },
             onCancelCopy = onCancelCopy,
             onEdit = if (state.canEdit) ({ onEdit(details.id) }) else null,
@@ -331,18 +329,19 @@ fun BrowseScreen(
             onToggleCodeReveal = onToggleCodeReveal,
             previous = state.previous,
             previousActions = PreviousPasswordActions(onTogglePrevious, onTogglePreviousReveal) { index, copied, failed ->
-                val message = if (onCopyPrevious(index)) copied else failed
-                scope.launch { snackbar.showMessage(message, dismiss) }
+                announce(onCopyPrevious(index), copied, failed)
+            },
+            attachments = state.attachments,
+            openAttachment = state.openAttachment,
+            attachmentActions = AttachmentActions(onOpenAttachment, onCloseAttachment) { copied, failed ->
+                announce(onCopyAttachment(), copied, failed)
             },
             onCopyCode = { code, copied, failed ->
-                val message = if (onCopyCode(code)) copied else failed
-                scope.launch { snackbar.showMessage(message, dismiss) }
+                announce(onCopyCode(code), copied, failed)
             },
         )
     }
 }
-
-private const val MENU_DIM = 0.5f
 
 /**
  * Shows the one-time offer of biometric unlock after a password unlock, above the list so it covers
@@ -402,11 +401,11 @@ private fun OlderFileBannerRow(seen: Instant, enabled: Boolean, onAccept: () -> 
 
 /**
  * Shows the read-only banner; it has no dismiss, so it shows for as long as nothing can be saved.
- * A copy's age is relative to [now]. With [replaces] set, the hint names the remembered vault the
- * new file takes the place of, before Save as new file is tapped.
+ * A copy's age is relative to [now]. With [stays], the vault list is full and the hint says before
+ * the tap that KashPass won't open the new file.
  */
 @Composable
-private fun ReadOnlyBannerRow(banner: ReadOnlyBanner, now: Instant, enabled: Boolean, replaces: String?, onSaveAsNew: () -> Unit, onClose: () -> Unit) {
+private fun ReadOnlyBannerRow(banner: ReadOnlyBanner, now: Instant, enabled: Boolean, stays: Boolean, onSaveAsNew: () -> Unit, onClose: () -> Unit) {
     val backup = banner.backup
     val copyText = when (banner.reason) {
         ReadOnlyReason.LAST_COPY -> R.string.banner_last_copy
@@ -436,7 +435,7 @@ private fun ReadOnlyBannerRow(banner: ReadOnlyBanner, now: Instant, enabled: Boo
             // locks, so only a backup has Close.
             if (backup != null || grantReadOnly) {
                 Text(
-                    replaces?.let { stringResource(R.string.banner_save_as_new_replaces, it) } ?: stringResource(R.string.banner_save_as_new_hint),
+                    stringResource(if (stays) R.string.banner_save_as_new_stays else R.string.banner_save_as_new_hint),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 4.dp),
                 )

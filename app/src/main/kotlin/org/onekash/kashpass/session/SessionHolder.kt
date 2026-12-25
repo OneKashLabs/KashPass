@@ -14,10 +14,10 @@ import org.onekash.kashpass.vault.open.VaultSession
 
 /** Which file an unlock belongs to; distinct from how it was unlocked (its UnlockOrigin). */
 enum class VaultTarget {
-    /** The remembered vault file. */
+    /** The current vault's file. */
     REMEMBERED,
 
-    /** A backup of the remembered vault, open read-only in place of the file. */
+    /** A backup of the current vault, open read-only in place of the file. */
     BACKUP,
 
     /**
@@ -33,7 +33,7 @@ enum class VaultTarget {
  * change and [olderThan] the newer one seen before, both from [OpenResult.Unlocked]; [olderThan]
  * is null unless the file is older, and is cleared in place when the user accepts the file, so
  * operations holding this object stay valid. [sessionName] is the name a [VaultTarget.SESSION_ONLY]
- * file shows, which the remembered vault's name doesn't describe. [bytesAfterEnd] is
+ * file shows, which the current vault's name doesn't describe. [bytesAfterEnd] is
  * [OpenResult.Unlocked.bytesAfterEnd] of the bytes the session holds. [token] is the same object
  * for every session of one unlock of the file: a save or reload keeps it, and a new unlock, opening
  * a backup and leaving one get another. A screen keeps its place while the token stays the same.
@@ -81,7 +81,7 @@ class Unlocked(
     /**
      * Returns the same unlock with [session] in place of the current one (after a save or
      * reload). [session]'s access sets a session-only target ([target]); otherwise [backup]
-     * selects the remembered file or a backup.
+     * selects the vault's file or a backup.
      */
     fun withSession(
         session: VaultSession,

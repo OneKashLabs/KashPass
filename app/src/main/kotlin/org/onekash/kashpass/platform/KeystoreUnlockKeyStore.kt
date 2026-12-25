@@ -180,6 +180,9 @@ class KeystoreUnlockKeyStore(
             store.deleteEntry(alias(location))
         } catch (e: GeneralSecurityException) {
             // A Keystore error leaves the key, unusable without the sealed file, which is deleted.
+        } catch (e: RuntimeException) {
+            // Android throws IllegalStateException when it can't reach the Keystore service; the
+            // same applies.
         }
     }
 

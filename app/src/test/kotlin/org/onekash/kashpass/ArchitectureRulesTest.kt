@@ -27,8 +27,10 @@ import org.onekash.kashpass.vault.testing.KotlinSourceText
  *
  * A forbidden token is allowed on a line only when the line before it says `// allowed: <reason>`.
  * A bottom sheet or menu is its own window, so each `ModalBottomSheet(` and `DropdownMenuPopup(`
- * call sets `SecureFlagPolicy.SecureOn`. Only `OpenLink.kt` sends `ACTION_VIEW`, so every link
- * goes through its http and https check.
+ * call sets `SecureFlagPolicy.SecureOn`. The content of every sheet, dialog, menu and tooltip
+ * starts with `ProtectWindow()`, and windows whose content the check cannot follow are refused;
+ * MainActivity, the only activity, protects its own window. Only `OpenLink.kt` sends `ACTION_VIEW`,
+ * so every link goes through its http and https check.
  */
 class ArchitectureRulesTest {
 
@@ -308,27 +310,47 @@ class ArchitectureRulesTest {
         assertEquals(listOf("OpenLink.kt"), viewers)
     }
 
-    // Returns the 1-based lines of `ModalBottomSheet(` and `DropdownMenuPopup(` calls in [text],
-    // plain or qualified, whose arguments don't set SecureFlagPolicy.SecureOn. The arguments run to
-    // the parenthesis that closes the call; parentheses inside string literals don't count.
-    private fun unsecuredSheets(text: String): List<Int> =
-        Regex("""(?<![\w])(ModalBottomSheet|DropdownMenuPopup)\(""").findAll(text).mapNotNull { match ->
-            var depth = 0
-            var quoted = false
-            var end = match.range.last
-            while (end < text.length) {
-                val c = text[end]
-                when {
-                    c == '"' && text[end - 1] != '\\' -> quoted = !quoted
-                    quoted -> Unit
-                    c == '(' -> depth++
-                    c == ')' -> if (--depth == 0) break
-                }
-                end++
-            }
-            val args = text.substring(match.range.last, end)
-            if (args.contains("SecureFlagPolicy.SecureOn")) null else text.substring(0, match.range.first).count { it == '\n' } + 1
+    /**
+     * Holds one call in blanked code: the text between its parentheses ([args], empty without them)
+     * and the body of the lambda after them ([trailing], null without one).
+     */
+    private class Call(val line: Int, val name: String, val args: String, val trailing: String?)
+
+    // Returns the index of the bracket that closes the one at [open] in blanked code.
+    private fun closing(code: String, open: Int): Int {
+        var depth = 0
+        for (i in open until code.length) {
+            if (code[i] in "([{") depth++
+            if (code[i] in ")]}" && --depth == 0) return i
+        }
+        return code.length
+    }
+
+    // Returns the calls to [names] in [code], plain or qualified, with parentheses or only a
+    // trailing lambda. A declaration (`fun Name(`) and a longer name are no calls.
+    private fun calls(code: String, names: Collection<String>): List<Call> =
+        Regex("""(?<!\w)(?<!\bfun )(${names.joinToString("|")})\s*[({]""").findAll(code).map { match ->
+            val open = match.range.last
+            val hasArgs = code[open] == '('
+            val close = if (hasArgs) closing(code, open) else open
+            val next = if (hasArgs) (close + 1 until code.length).firstOrNull { !code[it].isWhitespace() } else open
+            val trailing = next?.takeIf { code[it] == '{' }?.let { code.substring(it + 1, closing(code, it)) }
+            val line = code.substring(0, match.range.first).count { it == '\n' } + 1
+            Call(line, match.groupValues[1], if (hasArgs) code.substring(open + 1, close) else "", trailing)
         }.toList()
+
+    // Returns the body of the lambda passed as [name] in [args], null when there is none.
+    private fun lambdaArgument(args: String, name: String): String? =
+        Regex("""\b$name\s*=\s*\{""").findAll(args).firstOrNull { match -> args.substring(0, match.range.first).let { it.count { c -> c in "([{" } == it.count { c -> c in ")]}" } } }
+            ?.let { args.substring(it.range.last + 1, closing(args, it.range.last)) }
+
+    private fun code(text: String) = KotlinSourceText.codeLines(text).joinToString("\n")
+
+    // Returns the 1-based lines of `ModalBottomSheet(` and `DropdownMenuPopup(` calls in [text]
+    // whose arguments don't set SecureFlagPolicy.SecureOn. The trailing lambda doesn't count: a
+    // secured window opened from inside the content secures only itself.
+    private fun unsecuredSheets(text: String): List<Int> =
+        calls(code(text), listOf("ModalBottomSheet", "DropdownMenuPopup")).filterNot { it.args.contains("SecureFlagPolicy.SecureOn") }.map { it.line }
 
     @Test
     fun `the sheet check finds a sheet without the secure policy`() {
@@ -341,12 +363,131 @@ class ArchitectureRulesTest {
         assertEquals(listOf(1), unsecuredSheets(qualified))
         assertEquals(listOf(1), unsecuredSheets("DropdownMenuPopup(expanded = true, onDismissRequest = {}) { }"))
         assertEquals(listOf(1), unsecuredSheets(quotedParen))
+        val securedMenuInside = "ModalBottomSheet(onDismissRequest = {}) {\n    DropdownMenuPopup(properties = PopupProperties(securePolicy = SecureFlagPolicy.SecureOn)) { }\n}"
+        assertEquals(listOf(1), unsecuredSheets(securedMenuInside))
     }
 
     @Test
     fun `every bottom sheet window blocks screenshots`() {
         val hits = parsed.flatMap { src -> unsecuredSheets(src.lines.joinToString("\n")).map { "${src.file.name}:$it" } }
         assertEquals(emptyList<String>(), hits)
+    }
+
+    private val windowCalls = listOf(
+        "ModalBottomSheet", "DropdownMenuPopup", "DropdownMenu", "ExposedDropdownMenu", "AlertDialog", "BasicAlertDialog",
+        "DatePickerDialog", "TimePickerDialog", "Dialog", "Popup", "TooltipBox",
+    )
+
+    // Windows whose content the check cannot follow, so no source uses them.
+    private val refusedWindows = listOf(
+        "BasicTooltipBox", "ExpandedFullScreenSearchBar", "ExpandedFullScreenContainedSearchBar", "ExpandedDockedSearchBar",
+        "ExpandedDockedSearchBarWithGap", "ModalWideNavigationRail", "PopupWindow", "ComponentDialog",
+        // These open a popup of their own: a slider's label, an overflow menu, a message.
+        "Label", "AppBarRow", "AppBarColumn", "ButtonGroup", "Toast", "PopupMenu", "ListPopupWindow",
+    )
+
+    // True when ProtectWindow() is the first statement of the lambda body [body].
+    private fun startsProtected(body: String?): Boolean =
+        body != null && Regex("""^\s*(?:[\w, ]+->\s*)?ProtectWindow\(\)[ \t]*(?:[\n;]|$)""").containsMatchIn(body)
+
+    // True when the lambda body [body] is a single call and nothing else.
+    private fun isOneCall(body: String): Boolean {
+        val text = body.trim()
+        val open = text.indexOfFirst { it in "({" }
+        if (open < 0 || !text.substring(0, open).trim().matches(Regex("""[\w.]+"""))) return false
+        val close = closing(text, open)
+        val rest = text.drop(close + 1).trim()
+        return rest.isEmpty() || (text[open] == '(' && rest.startsWith("{") && closing(rest, 0) == rest.lastIndex)
+    }
+
+    // True when the window [call] opens protects itself. A tooltip's window holds the content of
+    // the tooltips in its `tooltip` argument; the trailing lambda is the anchor, in the host
+    // window.
+    private fun protects(call: Call): Boolean = when (call.name) {
+        "AlertDialog" -> startsProtected(lambdaArgument(call.args, "text"))
+        "TooltipBox" -> calls(lambdaArgument(call.args, "tooltip").orEmpty(), listOf("RichTooltip", "PlainTooltip"))
+            .let { tips -> tips.size == 1 && startsProtected(tips.single().trailing) && isOneCall(lambdaArgument(call.args, "tooltip").orEmpty()) }
+        else -> startsProtected(call.trailing)
+    }
+
+    // Returns "line name" for each window in [text] whose content doesn't start with
+    // ProtectWindow(), each refused window and each import that renames one of either.
+    private fun unprotectedWindows(text: String): List<String> {
+        val code = code(text)
+        fun found(pattern: String) = Regex(pattern).findAll(code).map { code.substring(0, it.range.first).count { c -> c == '\n' } + 1 to it.groupValues[1] }
+        val open = calls(code, windowCalls).filterNot(::protects).map { it.line to it.name }
+        val refused = found("""(?<!\w)(${refusedWindows.joinToString("|")}|android\.app\.\w*Dialog)\b""")
+        val renamed = found("""\bimport\s+[\w.]+\.(${windowCalls.joinToString("|")})\s+as\b""")
+        val added = if (code.contains("WindowManager")) found("""\.(addView)\s*\(""") else emptySequence()
+        return (open + refused + renamed + added).sortedBy { it.first }.map { "${it.first} ${it.second}" }
+    }
+
+    @Test
+    fun `the window check finds each window whose content does not start with ProtectWindow`() {
+        fun assertFound(expected: List<String>, vararg lines: String) = assertEquals(expected, unprotectedWindows(lines.joinToString("\n")))
+        val none = emptyList<String>()
+        for (name in windowCalls - "AlertDialog" - "TooltipBox") {
+            assertFound(none, "$name(onDismissRequest = {}) {", "    ProtectWindow()", "    Text(a)", "}")
+            assertFound(listOf("1 $name"), "$name(onDismissRequest = {}) {", "    Text(a)", "}")
+        }
+        assertFound(none, "Popup { ProtectWindow(); Text(a) }")
+        assertFound(listOf("1 Popup"), "Popup { Text(a) }")
+        assertFound(listOf("1 Popup"), "Popup(content = body)")
+        assertFound(listOf("2 Dialog"), "val a = 1", "androidx.compose.ui.window.Dialog(onDismissRequest = {}) { Text(a) }")
+
+        assertFound(none, "AlertDialog(confirmButton = { }, text = {", "    ProtectWindow()", "    Text(a)", "})")
+        assertFound(listOf("1 AlertDialog"), "AlertDialog(confirmButton = { ProtectWindow() }, text = { Text(a) })")
+        assertFound(listOf("1 AlertDialog"), "AlertDialog(confirmButton = { Field(text = { ProtectWindow() }) }, text = { Text(a) })")
+        assertFound(listOf("1 AlertDialog"), "AlertDialog(confirmButton = { }, title = { ProtectWindow() })")
+
+        assertFound(none, "TooltipBox(p, tooltip = { RichTooltip(title = { Text(a) }) { ProtectWindow(); Text(b) } }, s) { Text(c) }")
+        assertFound(none, "TooltipBox(p, tooltip = { PlainTooltip { ProtectWindow(); Text(b) } }, s) { Text(c) }")
+        assertFound(listOf("1 TooltipBox"), "TooltipBox(p, tooltip = { RichTooltip { Text(b) } }, s) { ProtectWindow(); Text(c) }")
+        assertFound(listOf("1 TooltipBox"), "TooltipBox(p, tooltip = { RichTooltip(title = { ProtectWindow() }) { Text(b) } }, s) { Text(c) }")
+        assertFound(listOf("1 TooltipBox"), "TooltipBox(p, tooltip = { Text(b) }, s) { Text(c) }")
+
+        assertFound(listOf("1 TooltipBox"), "TooltipBox(p, tooltip = { if (rich) RichTooltip { ProtectWindow(); Text(b) } else Own(b) }, s) { Text(c) }")
+        assertFound(listOf("1 TooltipBox"), "TooltipBox(p, tooltip = { RichTooltip { ProtectWindow(); Text(b) }; Own(b) }, s) { Text(c) }")
+
+        // A nested window's call, a conditional one and one in a callback protect nothing here.
+        assertFound(listOf("1 ModalBottomSheet"), "ModalBottomSheet({}) {", "    DropdownMenu(open, {}) { ProtectWindow(); Text(a) }", "}")
+        assertFound(listOf("2 DropdownMenu"), "ModalBottomSheet({}) { ProtectWindow()", "    DropdownMenu(open, {}) { Text(a) }", "}")
+        assertFound(listOf("1 ModalBottomSheet"), "ModalBottomSheet({}) {", "    if (open) ProtectWindow()", "}")
+        assertFound(listOf("1 ModalBottomSheet"), "ModalBottomSheet({}) {", "    if (open) { ProtectWindow() }", "}")
+        assertFound(listOf("1 ModalBottomSheet"), "ModalBottomSheet({}) {", "    Button(onClick = { ProtectWindow() })", "}")
+        assertFound(listOf("1 ModalBottomSheet"), "ModalBottomSheet({}) {", "    // ProtectWindow()", "    Text(a)", "}")
+
+        for (name in windowCalls) assertFound(listOf("1 $name"), "import androidx.compose.material3.$name as Other")
+        for (name in refusedWindows) assertFound(listOf("1 $name"), "import a.b.$name")
+        assertFound(listOf("1 android.app.Dialog"), "import android.app.Dialog")
+        assertFound(listOf("2 addView"), "import android.view.WindowManager", "manager.addView(view, params)")
+        assertFound(none, "parent.addView(view)")
+
+        assertFound(
+            none,
+            "import androidx.compose.material3.ModalBottomSheet",
+            "/* Popup( */ // Dialog(onDismiss) { }",
+            "val s = \"AlertDialog(text)\"",
+            "internal fun Dialog(a: Int) { }",
+            "EmptyFileDialog(a) { }",
+            "ModalBottomSheetProperties(a)",
+            "DropdownMenuItem(a) { }",
+            "ExposedDropdownMenuBox(a) { }",
+        )
+    }
+
+    @Test
+    fun `every window hides its content from services that are not accessibility tools`() {
+        val hits = parsed.flatMap { src -> unprotectedWindows(src.text).map { "${src.file.name}:$it" } }
+        assertEquals("the KDoc of ProtectWindow says where its call goes", emptyList<String>(), hits)
+    }
+
+    @Test
+    fun `MainActivity is the only activity`() {
+        val manifest = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File(ROOT, "app/src/main/AndroidManifest.xml"))
+        val activities = manifest.getElementsByTagName("activity")
+        val names = (0 until activities.length).map { activities.item(it).attributes.getNamedItem("android:name").nodeValue }
+        assertEquals(listOf(".MainActivity"), names)
     }
 
     private companion object {

@@ -50,4 +50,30 @@ class AppGraphWiringTest {
         }
         assertEquals(listOf(1, 2), work.get())
     }
+
+    @Test
+    fun `removing a vault through the graph deletes its real backups and its pending marker`() {
+        val graph = ApplicationProvider.getApplicationContext<KashPassApp>().graph
+        val loc = "content://wiring/remove"
+        graph.state.saveVault(loc, "Old")
+        graph.state.saveVault("content://wiring/current", "Current")
+        val work = java.util.concurrent.Executors.newSingleThreadExecutor().submit<org.onekash.kashpass.platform.RemoveResult> {
+            kotlinx.coroutines.runBlocking {
+                graph.backups.add(loc, byteArrayOf(1), org.onekash.kashpass.vault.backup.BackupKind.OPENED)
+                graph.markers.set(loc, "a", "b")
+                assertEquals(1, graph.backups.list(loc).size)
+                assertTrue(graph.files.savePending(loc))
+                graph.files.remove(loc).also {
+                    assertEquals(0, graph.backups.list(loc).size)
+                    assertEquals(null, graph.markers.get(loc))
+                }
+            }
+        }
+        while (!work.isDone) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            Thread.sleep(10)
+        }
+        assertEquals(org.onekash.kashpass.platform.RemoveResult.Removed, work.get())
+        assertEquals(listOf("content://wiring/current"), graph.files.vaults.value.map { it.location })
+    }
 }

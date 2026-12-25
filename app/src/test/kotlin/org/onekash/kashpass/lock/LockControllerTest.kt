@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.onekash.kashpass.session.LostChange
@@ -30,7 +31,17 @@ class LockControllerTest {
     private var frozenFor = 0L
     private fun elapsed() = scope.testScheduler.currentTime + frozenFor
 
-    private val controller = LockController(sessions, scope, ::elapsed)
+    private var shownName = "Passwords.kdbx"
+    private val controller = LockController(sessions, scope, ::elapsed) { shownName }
+
+    // The app has window focus unless a test says otherwise.
+    @Before
+    fun focus() = listOf(controller, waiting).forEach { it.onForeground() }
+
+    private fun advance(seconds: Long) {
+        scope.advanceTimeBy(seconds * 1_000)
+        scope.runCurrent()
+    }
 
     private suspend fun unlock() {
         val result = TestVaults.unlock(vault)
@@ -55,6 +66,86 @@ class LockControllerTest {
         assertNotNull(sessions.current.value)
         scope.advanceTimeBy(2)
         scope.runCurrent()
+        assertNull(sessions.current.value)
+    }
+
+    @Test
+    fun `a vault opened while the app is away locks after 60 seconds`() = runTest {
+        unlock()
+        controller.onBackground()
+        scope.advanceTimeBy(60_001)
+        scope.runCurrent()
+        assertNull(sessions.current.value)
+        unlock()
+        controller.onBackground()
+        scope.advanceTimeBy(61_000)
+        scope.runCurrent()
+        assertNull(sessions.current.value)
+    }
+
+    @Test
+    fun `an expired away period locks once, so the return doesn't cancel a new unlock`() = runTest {
+        unlock()
+        controller.onForeground()
+        controller.onBackground()
+        // The process was frozen, so the timer didn't run.
+        frozenFor = 61_000
+        controller.lockIfDue()
+        assertNull(sessions.current.value)
+        val locks = sessions.lockCount
+        controller.onForeground()
+        assertEquals(locks, sessions.lockCount)
+    }
+
+    @Test
+    fun `a vault opened after another one closed while the app is away starts its own 60 seconds`() = runTest {
+        unlock()
+        scope.runCurrent()
+        controller.onBackground()
+        advance(50)
+        // As when Close backup can't open the file again.
+        sessions.lock()
+        scope.runCurrent()
+        unlock()
+        scope.runCurrent()
+        advance(59)
+        assertNotNull(sessions.current.value)
+        advance(2)
+        assertNull(sessions.current.value)
+    }
+
+    @Test
+    fun `a vault opened in a window that never had the focus locks after 60 seconds`() = runTest {
+        val unfocused = LockController(sessions, scope, ::elapsed) { shownName }
+        unlock()
+        advance(61)
+        assertNull(sessions.current.value)
+        unfocused.onForeground()
+        unlock()
+        advance(61)
+        assertNotNull(sessions.current.value)
+    }
+
+    @Test
+    fun `an unlock that ends while the app is away starts its own 60 seconds`() = runTest {
+        controller.onBackground()
+        advance(50)
+        unlock()
+        scope.runCurrent()
+        advance(59)
+        assertNotNull(sessions.current.value)
+        advance(2)
+        assertNull(sessions.current.value)
+    }
+
+    @Test
+    fun `a start without window focus locks when due and otherwise leaves the timer running`() = runTest {
+        unlock()
+        controller.onBackground()
+        advance(10)
+        controller.lockIfDue()
+        assertNotNull(sessions.current.value)
+        advance(51)
         assertNull(sessions.current.value)
     }
 
@@ -181,7 +272,7 @@ class LockControllerTest {
 
     private val saver = org.onekash.kashpass.vault.testing.FakeVaultSaver()
     private val coordinator = org.onekash.kashpass.session.SaveCoordinator(sessions, saver, org.onekash.kashpass.vault.testing.FakeVaultOpener(), scope, compute = StandardTestDispatcher(scope.testScheduler))
-    private val waiting = LockController(sessions, scope, ::elapsed, coordinator)
+    private val waiting = LockController(sessions, scope, ::elapsed, coordinator) { shownName }
 
     private fun startSave() = coordinator.save(sessions.current.value!!.session.opened.document)
 
@@ -266,7 +357,7 @@ class LockControllerTest {
         saver.release()
         scope.advanceUntilIdle()
         assertNull(sessions.current.value)
-        assertEquals(LostChange.NOT_SAVED, waiting.lostChange.value)
+        assertEquals(LostChange.NOT_SAVED, waiting.lostChange.value?.change)
         assertNull("nothing is kept across the lock", coordinator.lastProblem)
         waiting.acknowledgeLostChange()
         assertNull(waiting.lostChange.value)
@@ -282,7 +373,7 @@ class LockControllerTest {
         scope.advanceTimeBy(LockController.SAVE_WAIT_MS + 1)
         scope.runCurrent()
         assertNull(sessions.current.value)
-        assertEquals(LostChange.MAYBE_NOT_SAVED, waiting.lostChange.value)
+        assertEquals(LostChange.MAYBE_NOT_SAVED, waiting.lostChange.value?.change)
     }
 
     @Test
@@ -295,7 +386,7 @@ class LockControllerTest {
         waiting.lock()
         scope.advanceUntilIdle()
         assertNull(sessions.current.value)
-        assertEquals(LostChange.NOT_SAVED, waiting.lostChange.value)
+        assertEquals(LostChange.NOT_SAVED, waiting.lostChange.value?.change)
     }
 
     @Test
@@ -308,7 +399,7 @@ class LockControllerTest {
         startSave()
         saver.release()
         scope.advanceUntilIdle()
-        assertEquals(LostChange.NOT_SAVED, waiting.lostChange.value)
+        assertEquals(LostChange.NOT_SAVED, waiting.lostChange.value?.change)
     }
 
     @Test
@@ -321,7 +412,7 @@ class LockControllerTest {
             }
         }
         val slow = org.onekash.kashpass.session.SaveCoordinator(sessions, saver, org.onekash.kashpass.vault.testing.FakeVaultOpener(), scope, compute = compute)
-        val locker = LockController(sessions, scope, ::elapsed, slow)
+        val locker = LockController(sessions, scope, ::elapsed, slow) { shownName }.apply { onForeground() }
         unlock()
         saver.result = { vault, prepared -> org.onekash.kashpass.vault.save.SaveResult.WriteFailed(vault, prepared) }
         slow.save(sessions.current.value!!.session.opened.document)
@@ -334,7 +425,7 @@ class LockControllerTest {
         while (held.isNotEmpty()) held.removeFirst().run()
         scope.advanceUntilIdle()
         assertNull(sessions.current.value)
-        assertEquals(LostChange.NOT_SAVED, locker.lostChange.value)
+        assertEquals(LostChange.NOT_SAVED, locker.lostChange.value?.change)
     }
 
     @Test
@@ -432,7 +523,7 @@ class LockControllerTest {
         scope.advanceUntilIdle()
         assertNull(sessions.current.value)
         assertEquals(false, waiting.covering.value)
-        assertEquals(LostChange.NOT_SAVED, waiting.lostChange.value)
+        assertEquals(LostChange.NOT_SAVED, waiting.lostChange.value?.change)
         assertNull(coordinator.lastProblem)
     }
 
@@ -454,5 +545,33 @@ class LockControllerTest {
         copy.cancel()
         assertNull(sessions.current.value)
         assertNull(waiting.lostChange.value)
+    }
+
+    @Test
+    fun `a lost change keeps the name and location its vault had at the lock, through a second lock`() = runTest {
+        unlock()
+        val location = sessions.current.value!!.location
+        saver.result = { vault, prepared -> org.onekash.kashpass.vault.save.SaveResult.WriteFailed(vault, prepared) }
+        startSave()
+        scope.advanceUntilIdle()
+        waiting.lock()
+        shownName = "Work.kdbx"
+        val lost = org.onekash.kashpass.session.LostSave(LostChange.NOT_SAVED, location, "Passwords.kdbx")
+        assertEquals(lost, waiting.lostChange.value)
+        waiting.lock()
+        assertEquals("a lock with no vault open", lost, waiting.lostChange.value)
+    }
+
+    @Test
+    fun `a change lost behind the cover names the vault that was open`() = runTest {
+        unlock()
+        val location = sessions.current.value!!.location
+        saver.hold()
+        startSave()
+        scope.runCurrent()
+        waiting.lock()
+        scope.advanceTimeBy(LockController.SAVE_WAIT_MS + 1)
+        scope.runCurrent()
+        assertEquals(org.onekash.kashpass.session.LostSave(LostChange.MAYBE_NOT_SAVED, location, "Passwords.kdbx"), waiting.lostChange.value)
     }
 }

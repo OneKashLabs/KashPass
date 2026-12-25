@@ -9,8 +9,8 @@ import org.onekash.kashpass.vault.header.KdfSettings
  * Opens a vault through every security check. The app depends on this, never on the container.
  *
  * The [FileAccess] given to [check], [open], [openWithKey] and the password [openBackup] sets how
- * the file opens: [FileAccess.PROVIDER_READ_ONLY] opens it read-only and otherwise like the
- * remembered file; [FileAccess.SESSION_ONLY] opens it read-only, checks it against no stored
+ * the file opens: [FileAccess.PROVIDER_READ_ONLY] opens it read-only and otherwise like any
+ * listed vault; [FileAccess.SESSION_ONLY] opens it read-only, checks it against no stored
  * settings and stores nothing for it ([VaultOpener.storesFor]). [refresh], [reopen] and the
  * session [openBackup] take the access from the session.
  *

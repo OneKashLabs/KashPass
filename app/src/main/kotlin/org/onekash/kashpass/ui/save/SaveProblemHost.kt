@@ -11,6 +11,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import java.time.LocalDateTime
 import kotlinx.coroutines.launch
 import org.onekash.kashpass.R
@@ -24,13 +25,14 @@ import org.onekash.kashpass.vault.save.CopyResult
 /**
  * Shows the choices after a save that didn't succeed, over whatever screen is up, and runs them.
  * Hosted at the root of the activity, so the create-document picker's result also arrives after
- * the process was killed: the vault is locked then, and a file the picker created is offered for
- * deletion, since nothing was written into it. [onEditsDropped] closes the editor after a copy or
- * a reload; [onMessage] shows a message once.
+ * the process was killed: the vault is locked then, nothing is written, and the file is offered
+ * for deletion only when it is empty ([EmptyFileDialog]). [onEditsDropped] closes the editor after
+ * a copy or a reload; [onMessage] shows a message once.
  */
 @Composable
 fun SaveProblemHost(
     saves: SaveCoordinator,
+    copies: CopyReports,
     fileName: String,
     onEditsDropped: () -> Unit,
     onMessage: (String) -> Unit,
@@ -45,22 +47,23 @@ fun SaveProblemHost(
     val problem by saves.problem.collectAsStateWithLifecycle()
     val working by saves.working.collectAsStateWithLifecycle()
     var details by remember { mutableStateOf<FileDetails?>(null) }
-    var emptyFile by remember { mutableStateOf<String?>(null) }
+    val leftFile by copies.leftFile.collectAsStateWithLifecycle()
 
     val createCopy = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         onPickerClosed()
         val location = uri?.toString() ?: return@rememberLauncherForActivityResult
-        scope.launch {
+        copies.viewModelScope.launch {
             when (val copied = saves.saveCopy(location)) {
                 is CopyResult.Saved -> {
                     saves.clearProblem()
                     onEditsDropped()
-                    onMessage(copied.displayName?.let { resources.getString(R.string.copy_saved, it) } ?: resources.getString(R.string.copy_saved_unnamed))
+                    copies.say(copied.displayName?.let { resources.getString(R.string.copy_saved, it) } ?: resources.getString(R.string.copy_saved_unnamed))
                 }
-                is CopyResult.Failed -> emptyFile = copied.location
-                is CopyResult.Refused -> onMessage(resources.getString(R.string.copy_refused))
-                // Nothing to copy (the vault locked, or the process restarted): the file is empty.
-                null -> emptyFile = location
+                is CopyResult.Failed -> copies.leftFile.value = copied.location
+                is CopyResult.Refused -> copies.say(resources.getString(R.string.copy_refused))
+                // Nothing to copy (the vault locked, or the process restarted). The picked file can
+                // be one that was there before; the dialog looks.
+                null -> copies.leftFile.value = location
             }
         }
     }
@@ -106,5 +109,5 @@ fun SaveProblemHost(
         )
     }
 
-    emptyFile?.let { location -> EmptyFileDialog(location, saves) { emptyFile = null } }
+    leftFile?.let { location -> EmptyFileDialog(location, saves) { copies.leftFile.value = null } }
 }

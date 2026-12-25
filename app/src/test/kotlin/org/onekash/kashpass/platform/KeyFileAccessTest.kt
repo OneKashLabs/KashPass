@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,6 +32,9 @@ class KeyFileAccessTest {
     }
     private val names = mapOf(KEY to "vault.keyx", OTHER_KEY to "other.key")
     private val access = KeyFileAccess(ResolverUriGrants(resolver), store, storage, Dispatchers.Unconfined) { names[it.toString()] }
+
+    @org.junit.Before
+    fun listVault() = store.saveVault(VAULT, "Vault.kdbx")
 
     private fun persisted() = resolver.persistedUriPermissions.associate { it.uri.toString() to (it.isReadPermission to it.isWritePermission) }
 
@@ -81,6 +85,84 @@ class KeyFileAccessTest {
         ResolverUriGrants(resolver).take(Uri.parse(VAULT), UriGrants.READ_WRITE)
         assertEquals(KeyFileChoice.KeePassVault, access.choose(VAULT, Uri.parse(VAULT)))
         assertEquals(mapOf(VAULT to (true to true)), persisted())
+        assertNull(access.current(VAULT))
+    }
+
+    @Test
+    fun `a key-file pick or removal never releases what another listed vault uses`() = runBlocking {
+        val grants = ResolverUriGrants(resolver)
+        store.saveVault(VAULT_FILE, "Other.kdbx")
+        store.saveVault(VAULT, "Vault.kdbx")
+        for (v in listOf(VAULT, VAULT_FILE)) grants.take(Uri.parse(v), UriGrants.READ_WRITE)
+        assertEquals(KeyFileChoice.KeePassVault, choose(VAULT_FILE))
+        assertEquals("the other vault picked as the key file", true to true, persisted()[VAULT_FILE])
+
+        choose(KEY)
+        store.saveKeyFile(VAULT_FILE, KEY, "vault.keyx")
+        choose(OTHER_KEY)
+        assertEquals("replaced here, used there", true to false, persisted()[KEY])
+        choose(KEY)
+        access.remove(VAULT)
+        assertEquals("removed here, used there", true to false, persisted()[KEY])
+        assertEquals(RememberedKeyFile(KEY, "vault.keyx"), access.current(VAULT_FILE))
+    }
+
+    @Test
+    fun `a provider that is slow to answer about a key file holds up no other pick`() = runBlocking {
+        val asked = mutableListOf<Boolean>()
+        val slow = object : org.onekash.kashpass.vault.storage.VaultStorage by storage {
+            override suspend fun readPrefix(location: String, count: Int): org.onekash.kashpass.vault.storage.ReadResult {
+                asked += store.grantChanges.isLocked
+                return storage.readPrefix(location, count)
+            }
+        }
+        val access = KeyFileAccess(ResolverUriGrants(resolver), store, slow, Dispatchers.Unconfined) {
+            asked += store.grantChanges.isLocked
+            null
+        }
+        access.choose(VAULT, Uri.parse(KEY))
+        assertEquals(listOf(false, false), asked)
+    }
+
+    // Picks KEY, whose provider answers only after [meanwhile].
+    private fun slowPick(meanwhile: suspend (KeyFileAccess) -> Unit) {
+        lateinit var slow: KeyFileAccess
+        slow = KeyFileAccess(ResolverUriGrants(resolver), store, storage, Dispatchers.Unconfined) {
+            if (it.toString() == KEY) runBlocking { meanwhile(slow) }
+            names[it.toString()]
+        }
+        assertEquals(KeyFileChoice.Superseded, runBlocking { slow.choose(VAULT, Uri.parse(KEY)) })
+        assertFalse(KEY in persisted())
+    }
+
+    @Test
+    fun `a pick that ends after its vault was removed stores nothing`() {
+        slowPick {
+            store.saveVault(VAULT_FILE, "Other.kdbx")
+            store.forget(VAULT)
+        }
+        assertNull(access.current(VAULT))
+    }
+
+    @Test
+    fun `a KeePass vault picked first and answered last says nothing over the later key file`() {
+        lateinit var slow: KeyFileAccess
+        val answering = object : org.onekash.kashpass.vault.storage.VaultStorage by storage {
+            override suspend fun readPrefix(location: String, count: Int): org.onekash.kashpass.vault.storage.ReadResult {
+                if (location == VAULT_FILE) assertEquals(KeyFileChoice.Chosen, slow.choose(VAULT, Uri.parse(KEY)))
+                return storage.readPrefix(location, count)
+            }
+        }
+        slow = KeyFileAccess(ResolverUriGrants(resolver), store, answering, Dispatchers.Unconfined) { names[it.toString()] }
+        assertEquals(KeyFileChoice.Superseded, runBlocking { slow.choose(VAULT, Uri.parse(VAULT_FILE)) })
+        assertEquals("vault.keyx", access.current(VAULT)?.displayName)
+    }
+
+    @Test
+    fun `a later pick or removal wins over a slower one`() {
+        slowPick { assertEquals(KeyFileChoice.Chosen, it.choose(VAULT, Uri.parse(OTHER_KEY))) }
+        assertEquals("other.key", access.current(VAULT)?.displayName)
+        slowPick { it.remove(VAULT) }
         assertNull(access.current(VAULT))
     }
 
@@ -168,5 +250,12 @@ class KeyFileAccessTest {
         const val KEY = "content://drive/document/key1"
         const val OTHER_KEY = "content://drive/document/key2"
         const val VAULT_FILE = "content://drive/document/doc5"
+    }
+
+    @Test
+    fun `a location with a line feed is refused, since the stored record can't hold it`() {
+        assertEquals(KeyFileChoice.Failed, runBlocking { access.choose(VAULT, Uri.parse("content://keys/a\nb")) })
+        assertNull(access.current(VAULT))
+        assertTrue(persisted().isEmpty())
     }
 }

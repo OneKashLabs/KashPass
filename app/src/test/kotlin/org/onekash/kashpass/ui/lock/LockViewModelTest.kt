@@ -1,6 +1,7 @@
 package org.onekash.kashpass.ui.lock
 
 import android.net.Uri
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -23,8 +24,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.onekash.kashpass.platform.ChooseResult
 import org.onekash.kashpass.platform.RememberedVault
+import org.onekash.kashpass.session.BiometricUnlock
 import org.onekash.kashpass.testing.FakeVaultFiles
 import org.onekash.kashpass.session.SessionHolder
 import org.onekash.kashpass.vault.doc.DecodeFailure
@@ -82,7 +83,7 @@ class LockViewModelTest {
         val vm = vm()
         assertTrue(vm.uiState.value.checking)
         advanceUntilIdle()
-        assertEquals(LockUiState(vaultName = "Passwords.kdbx", showPasswordField = true), vm.uiState.value)
+        assertEquals(LockUiState(vaultName = "Passwords.kdbx", vaultLocation = LOC, showPasswordField = true), vm.uiState.value)
         assertEquals(1, opener.checks)
     }
 
@@ -486,6 +487,8 @@ class LockViewModelTest {
         const val KEY = "content://other.app/files/shared.keyx"
         const val KEY_2 = "content://other.app/files/second.keyx"
         const val PICKED = "content://drive/document/doc7"
+        const val WORK = "content://drive/document/doc8"
+        const val CODES = "content://drive/document/doc9"
     }
 
     @Test
@@ -495,7 +498,7 @@ class LockViewModelTest {
         advanceUntilIdle()
         vm.onIncoming(Uri.parse(LOC), writableGrant = true)
         advanceUntilIdle()
-        assertEquals(LockUiState(vaultName = "Passwords.kdbx", showPasswordField = true), vm.uiState.value)
+        assertEquals(LockUiState(vaultName = "Passwords.kdbx", vaultLocation = LOC, showPasswordField = true), vm.uiState.value)
         assertTrue(files.taken.isEmpty())
     }
 
@@ -509,7 +512,6 @@ class LockViewModelTest {
         assertTrue("nothing becomes the vault without the tap", files.chosen.isEmpty())
         assertEquals("Shared.kdbx", vm.uiState.value.vaultName)
         assertTrue(vm.uiState.value.offered)
-        assertNull(vm.uiState.value.offeredInPlaceOf)
         assertFalse(vm.uiState.value.showPasswordField)
         assertFalse(vm.uiState.value.openedFromApp)
         vm.openOffered()
@@ -642,14 +644,13 @@ class LockViewModelTest {
         vm.onIncoming(Uri.parse(OTHER), writableGrant = true)
         advanceUntilIdle()
         assertEquals("Shared.kdbx", vm.uiState.value.vaultName)
-        assertEquals("Passwords.kdbx", vm.uiState.value.offeredInPlaceOf)
+        assertFalse(vm.uiState.value.offeredListed || vm.uiState.value.offeredBlocked)
         assertTrue(vm.uiState.value.offered)
         assertFalse(vm.uiState.value.showPasswordField)
         assertTrue("nothing replaced yet", files.chosen.isEmpty())
         vm.openOffered()
         advanceUntilIdle()
         assertEquals(listOf(Uri.parse(OTHER)), files.chosen)
-        assertNull(vm.uiState.value.offeredInPlaceOf)
     }
 
     @Test
@@ -663,7 +664,7 @@ class LockViewModelTest {
         vm.cancelIncoming()
         advanceUntilIdle()
         assertEquals(listOf(Uri.parse(OTHER)), files.released)
-        assertEquals(LockUiState(vaultName = "Passwords.kdbx", showPasswordField = true), vm.uiState.value)
+        assertEquals(LockUiState(vaultName = "Passwords.kdbx", vaultLocation = LOC, showPasswordField = true), vm.uiState.value)
         assertTrue(files.chosen.isEmpty())
     }
 
@@ -678,7 +679,6 @@ class LockViewModelTest {
         val state = vm.uiState.value
         assertEquals("Shared.kdbx", state.vaultName)
         assertTrue(state.openedFromApp)
-        assertEquals("making it the vault names the vault it replaces", "Passwords.kdbx", state.openedInPlaceOf)
         assertTrue(state.showPasswordField)
         assertEquals(OTHER, opener.locations.last())
         assertEquals(org.onekash.kashpass.vault.doc.FileAccess.SESSION_ONLY, opener.accesses.last())
@@ -696,7 +696,7 @@ class LockViewModelTest {
         )
         sessions.lock()
         advanceUntilIdle()
-        assertEquals(LockUiState(vaultName = "Passwords.kdbx", showPasswordField = true), vm.uiState.value)
+        assertEquals(LockUiState(vaultName = "Passwords.kdbx", vaultLocation = LOC, showPasswordField = true), vm.uiState.value)
         assertNull(vm.pickStart())
     }
 
@@ -710,7 +710,6 @@ class LockViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf(Uri.parse(OTHER)), files.taken)
         assertTrue(vm.uiState.value.openedFromApp)
-        assertNull(vm.uiState.value.offeredInPlaceOf)
     }
 
     @Test
@@ -722,7 +721,7 @@ class LockViewModelTest {
         advanceUntilIdle()
         vm.cancelIncoming()
         advanceUntilIdle()
-        assertEquals(LockUiState(vaultName = "Passwords.kdbx", showPasswordField = true), vm.uiState.value)
+        assertEquals(LockUiState(vaultName = "Passwords.kdbx", vaultLocation = LOC, showPasswordField = true), vm.uiState.value)
         assertTrue(files.released.isEmpty())
     }
 
@@ -755,7 +754,7 @@ class LockViewModelTest {
         vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
         advanceUntilIdle()
         vm.startKeyFilePick()
-        vm.onKeyFilePicked(Uri.parse(KEY))
+        vm.onKeyFilePicked(Uri.parse(KEY), openedFromApp = true)
         advanceUntilIdle()
         assertEquals("shared.keyx", vm.uiState.value.keyFileName)
         assertNull(keyFiles.current(OTHER))
@@ -780,14 +779,32 @@ class LockViewModelTest {
     }
 
     @Test
+    fun `a key file picked for a file that is no longer shown is stored nowhere`() = runTest(dispatcher) {
+        files.vault = RememberedVault(LOC, "Passwords.kdbx")
+        val vm = keyVm()
+        advanceUntilIdle()
+        // The process died under the picker, and the session-only file with it.
+        vm.onKeyFilePicked(Uri.parse(KEY), openedFromApp = true)
+        advanceUntilIdle()
+        assertNull(keyFiles.current(LOC))
+        assertNull(vm.uiState.value.keyFileName)
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
+        advanceUntilIdle()
+        vm.onKeyFilePicked(Uri.parse(KEY), openedFromApp = false)
+        advanceUntilIdle()
+        assertNull(keyFiles.current(LOC))
+        assertNull(vm.uiState.value.keyFileName)
+    }
+
+    @Test
     fun `the later of two session-only key-file picks wins while the first name loads`() = runTest(dispatcher) {
         val (vm, gates) = sessionKeyVm()
         advanceUntilIdle()
         vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
         advanceUntilIdle()
-        vm.onKeyFilePicked(Uri.parse(KEY))
+        vm.onKeyFilePicked(Uri.parse(KEY), openedFromApp = true)
         runCurrent()
-        vm.onKeyFilePicked(Uri.parse(KEY_2))
+        vm.onKeyFilePicked(Uri.parse(KEY_2), openedFromApp = true)
         runCurrent()
         gates[0].complete(Unit)
         advanceUntilIdle()
@@ -805,7 +822,7 @@ class LockViewModelTest {
         advanceUntilIdle()
         vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
         advanceUntilIdle()
-        vm.onKeyFilePicked(Uri.parse(KEY))
+        vm.onKeyFilePicked(Uri.parse(KEY), openedFromApp = true)
         runCurrent()
         vm.removeKeyFile()
         gates[0].complete(Unit)
@@ -822,7 +839,7 @@ class LockViewModelTest {
         advanceUntilIdle()
         vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
         advanceUntilIdle()
-        vm.onKeyFilePicked(Uri.parse(KEY))
+        vm.onKeyFilePicked(Uri.parse(KEY), openedFromApp = true)
         runCurrent()
         vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
         advanceUntilIdle()
@@ -1170,6 +1187,36 @@ class LockViewModelTest {
         assertFalse(vm.uiState.value.passwordChosen)
         vm.onAppear()
         assertEquals(2, vm.uiState.value.promptRequest)
+    }
+
+    @Test
+    fun `a tap whose prompt Android ends at once says so, and an automatic prompt doesn't`() = runTest(dispatcher) {
+        fingerprintOn()
+        val vm = LockViewModel(files, opener, sessions, biometric)
+        advanceUntilIdle()
+        val interrupted: suspend (org.onekash.kashpass.vault.storage.CryptoHandle) -> org.onekash.kashpass.vault.storage.Confirmation =
+            { org.onekash.kashpass.vault.storage.Confirmation.Interrupted }
+        vm.servePromptRequest(interrupted)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.biometricFailed)
+        vm.unlockWithBiometric(interrupted)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.biometricFailed)
+        assertFalse(vm.uiState.value.unlocking)
+    }
+
+    @Test
+    fun `a tap while another prompt is waiting says so`() = runTest(dispatcher) {
+        fingerprintOn()
+        val vm = LockViewModel(files, opener, sessions, biometric)
+        advanceUntilIdle()
+        val open = unlockedSession()
+        val waiting = backgroundScope.launch { biometric.enable(open) { kotlinx.coroutines.awaitCancellation() } }
+        runCurrent()
+        vm.unlockWithBiometric { org.onekash.kashpass.vault.storage.Confirmation.Confirmed }
+        runCurrent()
+        assertTrue(vm.uiState.value.biometricFailed)
+        waiting.cancel()
     }
 
     @Test
@@ -1808,5 +1855,828 @@ class LockViewModelTest {
         advanceUntilIdle()
         assertEquals(org.onekash.kashpass.vault.doc.UnlockOrigin.STORED_KEY, sessions.current.value!!.session.opened.origin)
         assertFalse(keyFiles.keyFileUnlock(LOC))
+    }
+
+    // Two listed vaults, the first current.
+    private fun twoVaults() {
+        files.vault = RememberedVault(LOC, "Passwords.kdbx")
+        files.others = listOf(RememberedVault(WORK, "Work.kdbx"))
+    }
+
+    private fun threeVaults() {
+        twoVaults()
+        files.others += RememberedVault(CODES, "Codes.kdbx")
+    }
+
+    private suspend fun sealFor(location: String) =
+        keys.seal(location, java.security.MessageDigest.getInstance("SHA-256").digest(TestVaults.PASSWORD.toByteArray(Charsets.UTF_8)), confirmed)
+
+    @Test
+    fun `switching shows the other vault with its key file and fingerprint button, and prompts even after a cancelled prompt`() = runTest(dispatcher) {
+        twoVaults()
+        sealFor(LOC)
+        sealFor(WORK)
+        keyFiles.set(WORK, "work.keyx")
+        val vm = keyVm(withBiometric = true)
+        advanceUntilIdle()
+        vm.unlockWithBiometric { org.onekash.kashpass.vault.storage.Confirmation.Cancelled }
+        advanceUntilIdle()
+        val before = vm.uiState.value
+        assertEquals(LOC, before.vaultLocation)
+        assertNull(before.keyFileName)
+        vm.switchTo(WORK)
+        assertTrue(vm.uiState.value.checking)
+        advanceUntilIdle()
+        val after = vm.uiState.value
+        assertEquals("Work.kdbx", after.vaultName)
+        assertEquals(WORK, after.vaultLocation)
+        assertEquals("work.keyx", after.keyFileName)
+        assertEquals(WORK, opener.locations.last())
+        assertTrue(after.biometricOn)
+        assertEquals(before.promptRequest + 1, after.promptRequest)
+        assertEquals(WORK, files.current()?.location)
+    }
+
+    @Test
+    fun `switching to the vault on screen changes nothing`() = runTest(dispatcher) {
+        twoVaults()
+        val vm = vm()
+        advanceUntilIdle()
+        val before = vm.uiState.value
+        val checks = opener.checks
+        vm.switchTo(LOC)
+        advanceUntilIdle()
+        assertEquals(before, vm.uiState.value)
+        assertEquals(checks, opener.checks)
+    }
+
+    @Test
+    fun `switching while a session-only or an offered file shows goes to the listed vault`() = runTest(dispatcher) {
+        twoVaults()
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
+        advanceUntilIdle()
+        assertEquals(OTHER, vm.uiState.value.vaultLocation)
+        vm.switchTo(LOC)
+        advanceUntilIdle()
+        assertEquals(LockUiState(vaultName = "Passwords.kdbx", vaultLocation = LOC, showPasswordField = true), vm.uiState.value)
+        files.offeredWritable = true
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = true)
+        advanceUntilIdle()
+        assertEquals(OTHER, vm.uiState.value.vaultLocation)
+        vm.switchTo(WORK)
+        advanceUntilIdle()
+        assertEquals("Work.kdbx", vm.uiState.value.vaultName)
+        assertFalse(vm.uiState.value.offered)
+        assertEquals(listOf(Uri.parse(OTHER)), files.released)
+    }
+
+    @Test
+    fun `switching is ignored while unlocking and while a vault is unlocked, and drops a pick being applied`() = runTest(dispatcher) {
+        twoVaults()
+        val vm = vm()
+        advanceUntilIdle()
+        opener.holdUnlock()
+        vm.unlock(TestVaults.PASSWORD.toCharArray())
+        runCurrent()
+        vm.switchTo(WORK)
+        assertEquals("unlocking", LOC, files.current()?.location)
+        opener.releaseUnlock()
+        advanceUntilIdle()
+        assertNotNull(sessions.current.value)
+        vm.switchTo(WORK)
+        assertEquals("unlocked", LOC, files.current()?.location)
+        sessions.lock()
+        advanceUntilIdle()
+        files.gate = CompletableDeferred()
+        vm.onPicked(Uri.parse(PICKED))
+        runCurrent()
+        vm.switchTo(WORK)
+        runCurrent()
+        files.gate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("the later tap wins", WORK, files.current()?.location)
+        assertEquals(LockUiState(vaultName = "Work.kdbx", vaultLocation = WORK, showPasswordField = true), vm.uiState.value)
+    }
+
+    @Test
+    fun `switching away from a file that can't be opened leaves none of its messages`() = runTest(dispatcher) {
+        val problems = listOf(
+            OpenResult.Unreadable(StorageFailure.IO_FAILURE), OpenResult.Damaged(DamageReason.TRUNCATED),
+            OpenResult.Refused(KdfRejection.OutOfBounds(KdfSetting.ARGON2_ITERATIONS, 0UL)),
+        )
+        for (problem in problems) {
+            twoVaults()
+            opener.checkResult = problem
+            val vm = vm()
+            advanceUntilIdle()
+            assertNotNull(vm.uiState.value.message)
+            opener.checkResult = OpenResult.Ready(org.onekash.kashpass.vault.header.KdfSettings.AesKdf(600_000UL), weak = false)
+            vm.switchTo(WORK)
+            advanceUntilIdle()
+            assertEquals(LockUiState(vaultName = "Work.kdbx", vaultLocation = WORK, showPasswordField = true), vm.uiState.value)
+        }
+    }
+
+    @Test
+    fun `a check of the old vault that ends after the switch is dropped`() = runTest(dispatcher) {
+        twoVaults()
+        opener.checkResult = OpenResult.Damaged(DamageReason.TRUNCATED)
+        opener.hold()
+        val vm = vm()
+        runCurrent()
+        assertTrue(vm.uiState.value.checking)
+        // The old check ends while the new vault's check is still held.
+        opener.release()
+        opener.hold()
+        vm.switchTo(WORK)
+        runCurrent()
+        assertTrue(vm.uiState.value.checking)
+        assertNull(vm.uiState.value.message)
+        opener.checkResult = OpenResult.Ready(org.onekash.kashpass.vault.header.KdfSettings.AesKdf(600_000UL), weak = false)
+        opener.release()
+        advanceUntilIdle()
+        assertEquals(LockUiState(vaultName = "Work.kdbx", vaultLocation = WORK, showPasswordField = true), vm.uiState.value)
+    }
+
+    @Test
+    fun `a requested switch waits for the lock, and leaves a session-only file`() = runTest(dispatcher) {
+        twoVaults()
+        val vm = vm()
+        advanceUntilIdle()
+        vm.unlock(TestVaults.PASSWORD.toCharArray())
+        advanceUntilIdle()
+        vm.requestSwitch(WORK)
+        advanceUntilIdle()
+        assertEquals("not before the lock", LOC, files.current()?.location)
+        sessions.lock()
+        advanceUntilIdle()
+        assertEquals("Work.kdbx", vm.uiState.value.vaultName)
+
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
+        advanceUntilIdle()
+        vm.unlock(TestVaults.PASSWORD.toCharArray())
+        advanceUntilIdle()
+        assertTrue(sessions.current.value!!.sessionOnly)
+        vm.requestSwitch(WORK)
+        sessions.lock()
+        advanceUntilIdle()
+        assertEquals(LockUiState(vaultName = "Work.kdbx", vaultLocation = WORK, showPasswordField = true), vm.uiState.value)
+
+        vm.unlock(TestVaults.PASSWORD.toCharArray())
+        advanceUntilIdle()
+        sessions.lock()
+        advanceUntilIdle()
+        assertEquals("a switch applies once", "Work.kdbx", vm.uiState.value.vaultName)
+    }
+
+    @Test
+    fun `a vault chosen in Settings shows after the lock, with the finished copy listed beside it`() = runTest(dispatcher) {
+        twoVaults()
+        val vm = vm()
+        advanceUntilIdle()
+        val copy = Uri.parse("content://drive/document/copy")
+        sessions.set(unlockedSession())
+        advanceUntilIdle()
+        vm.requestSwitch(WORK)
+        vm.useFile(copy)
+        sessions.lock()
+        advanceUntilIdle()
+        assertEquals(listOf(copy), files.chosen)
+        assertEquals("Work.kdbx", vm.uiState.value.vaultName)
+    }
+
+    @Test
+    fun `a copy that finishes just after the lock leaves the vault chosen in Settings on screen`() = runTest(dispatcher) {
+        twoVaults()
+        val vm = vm()
+        advanceUntilIdle()
+        val copy = Uri.parse("content://drive/document/copy")
+        sessions.set(unlockedSession())
+        advanceUntilIdle()
+        vm.requestSwitch(WORK)
+        sessions.lock()
+        advanceUntilIdle()
+        vm.useFile(copy)
+        advanceUntilIdle()
+        assertEquals(listOf(copy), files.chosen)
+        assertEquals("Work.kdbx", vm.uiState.value.vaultName)
+    }
+
+    @Test
+    fun `a fingerprint change is said for each vault when it is shown`() = runTest(dispatcher) {
+        twoVaults()
+        sealFor(LOC)
+        sealFor(WORK)
+        keys.invalidate(LOC)
+        keys.unrecoverable(WORK)
+        val vm = LockViewModel(files, opener, sessions, biometric)
+        advanceUntilIdle()
+        val first = vm.uiState.value.turnedOff
+        assertNotNull(first)
+        vm.switchTo(WORK)
+        advanceUntilIdle()
+        val second = vm.uiState.value.turnedOff
+        assertNotNull(second)
+        assertFalse("each its own reason", first == second)
+        vm.switchTo(LOC)
+        advanceUntilIdle()
+        assertNull("said once", vm.uiState.value.turnedOff)
+    }
+
+    @Test
+    fun `a key that stops working turns off only the vault being unlocked`() = runTest(dispatcher) {
+        twoVaults()
+        sealFor(LOC)
+        sealFor(WORK)
+        keys.damage(LOC)
+        val vm = LockViewModel(files, opener, sessions, biometric)
+        advanceUntilIdle()
+        vm.unlockWithBiometric(confirmed)
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.turnedOff)
+        vm.switchTo(WORK)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.biometricOn)
+        assertNull(vm.uiState.value.turnedOff)
+    }
+
+    @Test
+    fun `with three vaults another picked file is refused over the re-checked vault`() = runTest(dispatcher) {
+        threeVaults()
+        val vm = vm()
+        advanceUntilIdle()
+        val checks = opener.checks
+        vm.onPicked(Uri.parse(PICKED))
+        advanceUntilIdle()
+        assertEquals(LockMessage.ListFull, vm.uiState.value.message)
+        assertEquals("Passwords.kdbx", vm.uiState.value.vaultName)
+        assertEquals(checks + 1, opener.checks)
+    }
+
+    @Test
+    fun `with three vaults an offered file waits for a removal and keeps its grant until it is dropped`() = runTest(dispatcher) {
+        threeVaults()
+        files.offeredWritable = true
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = true)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.offered && vm.uiState.value.offeredBlocked)
+        assertTrue("a grant given back can't be taken again", files.released.isEmpty())
+        vm.openOffered()
+        advanceUntilIdle()
+        assertTrue("Open this file does nothing", vm.uiState.value.offered)
+        assertTrue(files.chosen.isEmpty())
+        files.remove(CODES)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.offeredBlocked)
+        vm.openOffered()
+        advanceUntilIdle()
+        assertEquals(listOf(Uri.parse(OTHER)), files.chosen)
+        assertTrue(files.released.isEmpty())
+    }
+
+    @Test
+    fun `with three vaults a file KashPass can't keep opens for this session`() = runTest(dispatcher) {
+        threeVaults()
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.openedFromApp)
+        assertEquals(3, files.vaults.value.size)
+    }
+
+    @Test
+    fun `a handed-over file that is listed is offered as listed with no grant asked, and opening it switches`() = runTest(dispatcher) {
+        for (writable in listOf(true, false)) {
+            threeVaults()
+            files.offeredWritable = writable
+            val vm = vm()
+            advanceUntilIdle()
+            vm.onIncoming(Uri.parse(WORK), writableGrant = writable)
+            advanceUntilIdle()
+            val state = vm.uiState.value
+            assertTrue(state.offered && state.offeredListed)
+            assertFalse(state.offeredBlocked || state.openedFromApp)
+            assertEquals("Work.kdbx", state.vaultName)
+            assertTrue("no grant is asked for", files.taken.isEmpty())
+            vm.openOffered()
+            advanceUntilIdle()
+            assertEquals(LockUiState(vaultName = "Work.kdbx", vaultLocation = WORK, showPasswordField = true), vm.uiState.value)
+            assertTrue("choosing would reset its baseline", files.chosen.isEmpty())
+            assertEquals(org.onekash.kashpass.vault.doc.FileAccess.READ_WRITE, opener.accesses.last())
+        }
+    }
+
+    @Test
+    fun `an unlock records when the vault was opened, a backup and a session-only file don't`() = runTest(dispatcher) {
+        twoVaults()
+        sealFor(LOC)
+        val vm = LockViewModel(files, opener, sessions, biometric)
+        advanceUntilIdle()
+        vm.openBackup(backup)
+        vm.unlock(TestVaults.PASSWORD.toCharArray())
+        advanceUntilIdle()
+        assertNotNull(sessions.current.value)
+        sessions.lock()
+        advanceUntilIdle()
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
+        advanceUntilIdle()
+        vm.unlock(TestVaults.PASSWORD.toCharArray())
+        advanceUntilIdle()
+        assertNotNull(sessions.current.value)
+        assertTrue(files.opened.isEmpty())
+        sessions.lock()
+        advanceUntilIdle()
+        vm.unlock(TestVaults.PASSWORD.toCharArray())
+        advanceUntilIdle()
+        assertEquals(listOf(LOC), files.opened)
+        sessions.lock()
+        advanceUntilIdle()
+        vm.unlockWithBiometric(confirmed)
+        advanceUntilIdle()
+        assertEquals("a fingerprint unlock too", listOf(LOC, LOC), files.opened)
+    }
+
+    @Test
+    fun `a prompt held back by the vault sheet shows when it closes, and not after a switch or when none was held`() = runTest(dispatcher) {
+        twoVaults()
+        sealFor(LOC)
+        val vm = LockViewModel(files, opener, sessions, biometric)
+        vm.onSheetShown(true)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.biometricOn)
+        assertEquals("held back", 0, vm.uiState.value.promptRequest)
+        vm.onSheetShown(false)
+        assertEquals(1, vm.uiState.value.promptRequest)
+        vm.onSheetShown(true)
+        vm.onSheetShown(false)
+        assertEquals("none was held", 1, vm.uiState.value.promptRequest)
+
+        vm.onSheetShown(true)
+        vm.onDisappear(changingConfigurations = false)
+        vm.onAppear()
+        assertEquals(1, vm.uiState.value.promptRequest)
+        vm.switchTo(WORK)
+        vm.onSheetShown(false)
+        advanceUntilIdle()
+        assertEquals("the other vault has no fingerprint unlock", 1, vm.uiState.value.promptRequest)
+    }
+
+    // The real store, grants and opener over in-memory files, for what each vault keeps.
+    private inner class RealVaults {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val store = org.onekash.kashpass.platform.PrefsVaultStateStore(context)
+        val storage = org.onekash.kashpass.vault.testing.FakeVaultStorage()
+        val backupStore = org.onekash.kashpass.vault.testing.FakeBackupStore()
+        val markers = org.onekash.kashpass.vault.testing.FakeSaveMarkerStore()
+        val files = org.onekash.kashpass.platform.VaultFileAccess(
+            org.onekash.kashpass.testing.FakeUriGrants(), store, dispatcher, keys, backupStore, markers,
+        ) { Uri.parse(it.toString()).lastPathSegment }
+        val access = org.onekash.kashpass.platform.KeyFileAccess(org.onekash.kashpass.testing.FakeUriGrants(), store, storage, dispatcher) { "work.keyx" }
+        val opener = org.onekash.kashpass.vault.open.VaultOpener.create(storage, store, dispatcher, backupStore, markers)
+        val unlock = org.onekash.kashpass.session.BiometricUnlock(keys, opener, store, sessions)
+        val vm by lazy { LockViewModel(files, opener, sessions, unlock, access) }
+    }
+
+    @Test
+    fun `a file replaced by a weaker one is refused after switching away and back`() = runTest(dispatcher) {
+        val real = RealVaults()
+        real.storage.put(LOC, TestVaults.bytes(aesRounds = 20_000UL))
+        real.storage.put(WORK, TestVaults.bytes(aesRounds = 1_000UL))
+        for (location in listOf(LOC, WORK)) {
+            real.vm.onPicked(Uri.parse(location))
+            advanceUntilIdle()
+            real.vm.unlock(TestVaults.PASSWORD.toCharArray())
+            advanceUntilIdle()
+            assertNotNull(sessions.current.value)
+            sessions.lock()
+            advanceUntilIdle()
+        }
+        real.storage.put(LOC, TestVaults.bytes(aesRounds = 1_000UL))
+        real.vm.switchTo(LOC)
+        advanceUntilIdle()
+        val message = real.vm.uiState.value.message
+        assertTrue("$message", message is LockMessage.Refused && message.rejection is KdfRejection.Weakened)
+        assertFalse(real.vm.uiState.value.showPasswordField)
+    }
+
+    @Test
+    fun `a listed vault handed over weaker and without a writable grant is refused after Open this file`() = runTest(dispatcher) {
+        val real = RealVaults()
+        real.storage.put(WORK, TestVaults.bytes(aesRounds = 20_000UL))
+        real.storage.put(LOC, TestVaults.bytes(aesRounds = 1_000UL))
+        real.vm.onPicked(Uri.parse(WORK))
+        advanceUntilIdle()
+        real.vm.unlock(TestVaults.PASSWORD.toCharArray())
+        advanceUntilIdle()
+        sessions.lock()
+        advanceUntilIdle()
+        real.vm.onPicked(Uri.parse(LOC))
+        advanceUntilIdle()
+        real.storage.put(WORK, TestVaults.bytes(aesRounds = 1_000UL))
+        real.vm.onIncoming(Uri.parse(WORK), writableGrant = false)
+        advanceUntilIdle()
+        assertTrue(real.vm.uiState.value.offeredListed)
+        real.vm.openOffered()
+        advanceUntilIdle()
+        val message = real.vm.uiState.value.message
+        assertTrue("$message", message is LockMessage.Refused && message.rejection is KdfRejection.Weakened)
+    }
+
+    @Test
+    fun `each vault's key file and fingerprint button are back after switching`() = runTest(dispatcher) {
+        val real = RealVaults()
+        for (location in listOf(LOC, WORK)) real.storage.put(location, TestVaults.bytes(aesRounds = 1_000UL))
+        real.storage.put(KEY, TestVaults.KEY_FILE)
+        real.vm.onPicked(Uri.parse(LOC))
+        advanceUntilIdle()
+        real.vm.onKeyFilePicked(Uri.parse(KEY))
+        advanceUntilIdle()
+        sealFor(LOC)
+        real.vm.onPicked(Uri.parse(WORK))
+        advanceUntilIdle()
+        assertNull(real.vm.uiState.value.keyFileName)
+        assertFalse(real.vm.uiState.value.biometricOn)
+        real.vm.switchTo(LOC)
+        advanceUntilIdle()
+        assertEquals("work.keyx", real.vm.uiState.value.keyFileName)
+        assertTrue(real.vm.uiState.value.biometricOn)
+    }
+
+    @Test
+    fun `each vault opens by fingerprint with its own key file after switching back and forth`() = runTest(dispatcher) {
+        val real = RealVaults()
+        val vaults = listOf(LOC to KEY, WORK to "$KEY-2")
+        vaults.forEachIndexed { i, (location, key) ->
+            val part = ByteArray(32) { (it + i).toByte() }
+            real.storage.put(location, TestVaults.bytes(aesRounds = 1_000UL, keyPart = part))
+            real.storage.put(key, TestVaults.keyFileFor(part))
+            real.vm.onPicked(Uri.parse(location))
+            advanceUntilIdle()
+            real.vm.onKeyFilePicked(Uri.parse(key))
+            advanceUntilIdle()
+            sealFor(location)
+        }
+        for ((location, _) in vaults) {
+            real.vm.switchTo(location)
+            advanceUntilIdle()
+            real.vm.unlockWithBiometric(confirmed)
+            advanceUntilIdle()
+            val open = sessions.current.value!!
+            assertEquals(location, open.location)
+            assertEquals(org.onekash.kashpass.vault.doc.UnlockOrigin.STORED_KEY_AND_KEY_FILE, open.session.opened.origin)
+            sessions.lock()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `cancelling a blocked offer releases its grant`() = runTest(dispatcher) {
+        threeVaults()
+        files.offeredWritable = true
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = true)
+        advanceUntilIdle()
+        vm.cancelIncoming()
+        advanceUntilIdle()
+        assertEquals(listOf(Uri.parse(OTHER)), files.released)
+        assertEquals("Passwords.kdbx", vm.uiState.value.vaultName)
+    }
+
+    // Lists LOC and WORK in the real store, LOC current.
+    private fun RealVaults.list() {
+        for (location in listOf(WORK, LOC)) {
+            storage.put(location, TestVaults.bytes(aesRounds = 1_000UL))
+            store.saveVault(location, location)
+        }
+    }
+
+    // Switches to WORK while LOC's file is read, so LOC's check ends after the switch.
+    private fun RealVaults.switchDuringCheck() {
+        storage.onRead = {
+            storage.onRead = null
+            vm.switchTo(WORK)
+        }
+        vm.uiState.value
+    }
+
+    @Test
+    fun `a cut-off save found by a check the user switched away from is said when the vault is back`() = runTest(dispatcher) {
+        val real = RealVaults()
+        real.list()
+        real.markers.set(LOC, org.onekash.kashpass.vault.backup.Sha256.hex(real.storage.bytes(LOC)!!), "0".repeat(64))
+        real.switchDuringCheck()
+        advanceUntilIdle()
+        assertEquals(WORK, real.vm.uiState.value.vaultLocation)
+        assertFalse("about the other vault", real.vm.uiState.value.lostCutOffSave)
+        real.vm.switchTo(LOC)
+        advanceUntilIdle()
+        assertTrue(real.vm.uiState.value.lostCutOffSave)
+        real.vm.switchTo(WORK)
+        advanceUntilIdle()
+        real.vm.switchTo(LOC)
+        advanceUntilIdle()
+        assertFalse("said once", real.vm.uiState.value.lostCutOffSave)
+    }
+
+    @Test
+    fun `a fingerprint change found by a check the user switched away from is said when the vault is back`() = runTest(dispatcher) {
+        val real = RealVaults()
+        real.list()
+        sealFor(LOC)
+        keys.invalidate(LOC)
+        real.switchDuringCheck()
+        advanceUntilIdle()
+        assertEquals(WORK, real.vm.uiState.value.vaultLocation)
+        assertNull(real.vm.uiState.value.turnedOff)
+        real.vm.switchTo(LOC)
+        advanceUntilIdle()
+        assertEquals(org.onekash.kashpass.session.TurnOffReason.NEW_BIOMETRIC, real.vm.uiState.value.turnedOff)
+    }
+
+    @Test
+    fun `Open this file during a removal that fails keeps the vault's downgrade baseline`() = runTest(dispatcher) {
+        val real = RealVaults()
+        real.list()
+        real.store.saveKdfBaseline(WORK, org.onekash.kashpass.vault.header.KdfSettings.AesKdf(20_000UL))
+        real.backupStore.add(WORK, byteArrayOf(1), org.onekash.kashpass.vault.backup.BackupKind.OPENED)
+        real.backupStore.failDeletes = true
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        real.backupStore.deleteAllGate = gate
+        real.vm.uiState.value
+        advanceUntilIdle()
+        val removal = kotlinx.coroutines.CoroutineScope(dispatcher).async { real.files.remove(WORK) }
+        runCurrent()
+        real.vm.onIncoming(Uri.parse(WORK), writableGrant = false)
+        runCurrent()
+        real.vm.openOffered()
+        runCurrent()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(org.onekash.kashpass.platform.RemoveResult.Failed, removal.await())
+        assertEquals(org.onekash.kashpass.vault.header.KdfSettings.AesKdf(20_000UL), real.store.kdfBaseline(WORK))
+    }
+
+    @Test
+    fun `a lockout turns fingerprint unlock off only for the vault being unlocked`() = runTest(dispatcher) {
+        twoVaults()
+        sealFor(LOC)
+        sealFor(WORK)
+        val vm = LockViewModel(files, opener, sessions, biometric)
+        advanceUntilIdle()
+        vm.unlockWithBiometric { org.onekash.kashpass.vault.storage.Confirmation.LockedOut }
+        advanceUntilIdle()
+        assertEquals(org.onekash.kashpass.session.TurnOffReason.LOCKED_OUT, vm.uiState.value.turnedOff)
+        vm.switchTo(WORK)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.biometricOn)
+        assertNull(vm.uiState.value.turnedOff)
+    }
+
+    @Test
+    fun `the same file handed over again keeps the grant its new offer needs`() = runTest(dispatcher) {
+        twoVaults()
+        files.offeredWritable = true
+        val vm = vm()
+        advanceUntilIdle()
+        repeat(2) {
+            vm.onIncoming(Uri.parse(OTHER), writableGrant = true)
+            advanceUntilIdle()
+        }
+        assertTrue(vm.uiState.value.offered)
+        assertTrue(files.released.isEmpty())
+    }
+
+    @Test
+    fun `the same file handed over again while the first is looked at keeps its grant`() = runTest(dispatcher) {
+        twoVaults()
+        files.offeredWritable = true
+        val gate = CompletableDeferred<Unit>()
+        files.nameGates[OTHER] = gate
+        val vm = vm()
+        advanceUntilIdle()
+        repeat(2) {
+            vm.onIncoming(Uri.parse(OTHER), writableGrant = true)
+            runCurrent()
+        }
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.offered)
+        assertTrue(files.released.isEmpty())
+    }
+
+    @Test
+    fun `an offered vault that is removed meanwhile is no longer offered`() = runTest(dispatcher) {
+        twoVaults()
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onIncoming(Uri.parse(WORK), writableGrant = false)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.offeredListed)
+        files.remove(WORK)
+        advanceUntilIdle()
+        assertEquals(LockUiState(vaultName = "Passwords.kdbx", vaultLocation = LOC, showPasswordField = true), vm.uiState.value)
+    }
+
+    @Test
+    fun `a note not yet shown goes with its removed vault`() = runTest(dispatcher) {
+        val real = RealVaults()
+        real.list()
+        real.markers.set(LOC, org.onekash.kashpass.vault.backup.Sha256.hex(real.storage.bytes(LOC)!!), "0".repeat(64))
+        real.switchDuringCheck()
+        advanceUntilIdle()
+        assertEquals(org.onekash.kashpass.platform.RemoveResult.Removed, real.files.remove(LOC))
+        advanceUntilIdle()
+        real.vm.onPicked(Uri.parse(LOC))
+        advanceUntilIdle()
+        assertEquals(LOC, real.vm.uiState.value.vaultLocation)
+        assertFalse(real.vm.uiState.value.lostCutOffSave)
+    }
+
+    // Offers OTHER and taps Open this file; its provider answers only after [meanwhile].
+    private fun TestScope.openSlowly(vm: LockViewModel, meanwhile: () -> Unit) {
+        files.offeredWritable = true
+        advanceUntilIdle()
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = true)
+        advanceUntilIdle()
+        files.gate = CompletableDeferred()
+        vm.openOffered()
+        runCurrent()
+        meanwhile()
+        runCurrent()
+        files.gate!!.complete(Unit)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `Open this file overtaken by a switch, or refused, releases the grant`() = runTest(dispatcher) {
+        twoVaults()
+        val vm = vm()
+        openSlowly(vm) { vm.switchTo(WORK) }
+        assertEquals(WORK, files.current()?.location)
+        assertEquals(listOf(Uri.parse(OTHER)), files.released)
+        openSlowly(vm) { files.failChoose = true }
+        assertEquals(LockMessage.ChooseFailed, vm.uiState.value.message)
+        assertEquals(listOf(Uri.parse(OTHER), Uri.parse(OTHER)), files.released)
+    }
+
+    @Test
+    fun `a file handed over while a pick waits for its provider drops the pick`() = runTest(dispatcher) {
+        twoVaults()
+        val vm = vm()
+        advanceUntilIdle()
+        files.gate = CompletableDeferred()
+        vm.onPicked(Uri.parse(PICKED))
+        runCurrent()
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
+        runCurrent()
+        files.gate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(LOC, WORK), files.vaults.value.map { it.location })
+        assertTrue(vm.uiState.value.openedFromApp)
+    }
+
+    @Test
+    fun `an overtaken hand-over keeps the grant while the same file waits for the lock`() = runTest(dispatcher) {
+        twoVaults()
+        files.offeredWritable = true
+        val gate = CompletableDeferred<Unit>()
+        files.nameGates[OTHER] = gate
+        val vm = vm()
+        advanceUntilIdle()
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = true)
+        runCurrent()
+        vm.switchTo(WORK)
+        advanceUntilIdle()
+        unlocked(vm)
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = true)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(files.released.isEmpty())
+        sessions.lock()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.offered)
+    }
+
+    @Test
+    fun `the same file handed over again without a writable grant releases the first one's`() = runTest(dispatcher) {
+        twoVaults()
+        files.offeredWritable = true
+        val gate = CompletableDeferred<Unit>()
+        files.nameGates[OTHER] = gate
+        val vm = vm()
+        advanceUntilIdle()
+        for (writable in listOf(true, false)) {
+            vm.onIncoming(Uri.parse(OTHER), writableGrant = writable)
+            runCurrent()
+        }
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.openedFromApp)
+        assertEquals(listOf(Uri.parse(OTHER)), files.released)
+    }
+
+    @Test
+    fun `a slow key-file pick for the current vault shows nothing on a file handed over meanwhile`() = runTest(dispatcher) {
+        twoVaults()
+        val gate = CompletableDeferred<Unit>()
+        keyFiles.chooseGate = gate
+        val vm = keyVm()
+        advanceUntilIdle()
+        vm.onKeyFilePicked(Uri.parse(KEY))
+        runCurrent()
+        vm.onIncoming(Uri.parse(OTHER), writableGrant = false)
+        advanceUntilIdle()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.openedFromApp)
+        assertNull(vm.uiState.value.keyFileName)
+        assertNotNull("the pick applies to its vault", keyFiles.current(LOC))
+    }
+
+    @Test
+    fun `after a fingerprint lockout no prompt opens by itself for 30 seconds, then they do again`() = runTest(dispatcher) {
+        fingerprintOn()
+        val other = "content://drive/document/other"
+        keys.seal(other, ByteArray(32), confirmed)
+        files.others = listOf(RememberedVault(other, "Other.kdbx"))
+        var now = 1_000_000L
+        val vm = LockViewModel(files, opener, sessions, BiometricUnlock(keys, opener, vaultState, sessions) { now })
+        advanceUntilIdle()
+        vm.servePromptRequest { org.onekash.kashpass.vault.storage.Confirmation.LockedOut }
+        advanceUntilIdle()
+        assertNull(keys.stored(LOC))
+        val asked = vm.uiState.value.promptRequest
+        // A return to the screen, as after the file picker, doesn't end Android's lockout.
+        now += 10_000
+        vm.onDisappear(changingConfigurations = false)
+        vm.onAppear()
+        vm.switchTo(other)
+        advanceUntilIdle()
+        assertEquals("no prompt opens by itself", asked, vm.uiState.value.promptRequest)
+        assertTrue("the button stays", vm.uiState.value.biometricOn)
+        // A vault opened and locked later prompts again, with the lock screen never stopped.
+        now += 20_000
+        vm.unlock(TestVaults.PASSWORD.toCharArray())
+        advanceUntilIdle()
+        assertNotNull(sessions.current.value)
+        sessions.lock()
+        advanceUntilIdle()
+        assertEquals(asked + 1, vm.uiState.value.promptRequest)
+    }
+
+    @Test
+    fun `the current vault can be switched back to while a pick or a hand-over waits`() = runTest(dispatcher) {
+        val other = Uri.parse("content://drive/document/other")
+        files.vault = RememberedVault(LOC, "Vault.kdbx")
+        val vm = vm()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.fileWaiting)
+        for (handedOver in listOf(false, true)) {
+            if (handedOver) files.nameGates[other.toString()] = CompletableDeferred() else files.gate = CompletableDeferred()
+            if (handedOver) vm.onIncoming(other, writableGrant = false) else vm.onPicked(other)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.checking && vm.uiState.value.fileWaiting)
+            vm.switchTo(LOC)
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.checking || vm.uiState.value.fileWaiting)
+            files.gate?.complete(Unit)
+            files.nameGates.remove(other.toString())?.complete(Unit)
+            files.gate = null
+            advanceUntilIdle()
+            assertEquals(LOC, vm.uiState.value.vaultLocation)
+            assertEquals(LOC, files.current()?.location)
+        }
+    }
+
+    @Test
+    fun `a key file whose removal ends after a switch away and back has no chip`() = runTest(dispatcher) {
+        val store = org.onekash.kashpass.platform.PrefsVaultStateStore(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        val access = org.onekash.kashpass.platform.KeyFileAccess(
+            org.onekash.kashpass.testing.FakeUriGrants(), store, org.onekash.kashpass.vault.testing.FakeVaultStorage(), dispatcher,
+        ) { null }
+        val other = "content://drive/document/other"
+        store.saveVault(LOC, "Vault.kdbx")
+        store.saveKeyFile(LOC, "content://keys/k1", "k1")
+        files.vault = RememberedVault(LOC, "Vault.kdbx")
+        files.others = listOf(RememberedVault(other, "Other.kdbx"))
+        val vm = LockViewModel(files, opener, sessions, keyFiles = access)
+        advanceUntilIdle()
+        assertEquals("k1", vm.uiState.value.keyFileName)
+        // As a vault removal does while it deletes backups.
+        store.grantChanges.lock()
+        vm.removeKeyFile()
+        vm.switchTo(other)
+        vm.switchTo(LOC)
+        advanceUntilIdle()
+        store.grantChanges.unlock()
+        advanceUntilIdle()
+        assertNull(access.current(LOC))
+        assertNull(vm.uiState.value.keyFileName)
     }
 }

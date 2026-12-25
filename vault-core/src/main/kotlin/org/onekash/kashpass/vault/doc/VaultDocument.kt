@@ -157,6 +157,17 @@ internal class EntryView(val element: XmlElement, private val document: VaultDoc
      * name once: an entry holds one attachment per name.
      */
     val attachmentNames: List<String> get() = element.children("Binary").map { EntryParts.key(it)?.text().orEmpty() }.distinct()
+
+    /**
+     * Returns the bytes of each attachment by name, in the order of [attachmentNames]: those its
+     * last `Binary` of the name refers to, or null when its `Ref` is missing or names no item of
+     * [VaultDocument.attachments]. The arrays are the document's; callers only read them.
+     */
+    fun attachments(): Map<String, ByteArray?> =
+        element.children("Binary").associate { binary ->
+            val ref = parseInt32Invariant(EntryParts.value(binary)?.attribute("Ref"))
+            EntryParts.key(binary)?.text().orEmpty() to ref?.let(document.attachments::getOrNull)?.data
+        }
 }
 
 /**

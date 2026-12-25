@@ -28,6 +28,22 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.onekash.kashpass.ui.format.BackupFormat
+import org.onekash.kashpass.session.BackupSettings
+import org.onekash.kashpass.session.SaveCoordinator
+import org.onekash.kashpass.session.SessionHolder
+import org.onekash.kashpass.session.Unlocked
+import org.onekash.kashpass.testing.assertOpenedWindowProtected
+import org.onekash.kashpass.vault.testing.FakeBackupStore
+import org.onekash.kashpass.vault.testing.FakeVaultOpener
+import org.onekash.kashpass.vault.testing.FakeVaultSaver
+import org.onekash.kashpass.vault.testing.FakeVaultStateStore
+import org.onekash.kashpass.vault.testing.FakeVaultStorage
+import org.onekash.kashpass.vault.testing.TestVaults
+import androidx.compose.ui.test.onAllNodesWithText
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
 import org.onekash.kashpass.ui.theme.KashPassTheme
 import org.onekash.kashpass.vault.backup.BackupInfo
 import org.onekash.kashpass.vault.backup.BackupKind
@@ -88,7 +104,7 @@ class BackupsScreenTest {
     fun `the newest copy has a Newest chip whose tooltip explains it, without opening the copy`() {
         show(BackupsUiState(three))
         rule.onNodeWithText("Newest").assertTouchHeightIsEqualTo(48.dp).performClick()
-        rule.onNodeWithText("KashPass always keeps the newest copy, so it can't be deleted. It's used if the vault file can't be opened.").assertExists()
+        rule.onNodeWithText("KashPass keeps the newest copy until you remove the vault, so it can't be deleted here. It's used if the vault file can't be opened.").assertExists()
         assertEquals(emptyList<String>(), calls)
     }
 
@@ -98,7 +114,7 @@ class BackupsScreenTest {
         rule.onNodeWithText("Copies to keep").assertExists()
         rule.onNodeWithText("The latest version", substring = true).assertDoesNotExist()
         rule.onNodeWithContentDescription("About Copies to keep").performClick()
-        rule.onNodeWithText("A copy is kept for every change. Older ones beyond this number are removed.").assertExists()
+        rule.onNodeWithText("A copy is kept for every change. Older ones beyond this number are removed. The number applies to each of your vaults.").assertExists()
     }
 
     @Test
@@ -117,6 +133,15 @@ class BackupsScreenTest {
         assertEquals(emptyList<String>(), calls)
         rule.onNode(hasText("Remove") and hasClickAction()).performClick()
         assertEquals(listOf("keep:2:1"), calls)
+    }
+
+    @Test
+    fun `a step down that removes other vaults' copies counts them and says so`() {
+        show(BackupsUiState(three, keep = 10, others = listOf(10, 9, 2)))
+        rule.onNodeWithContentDescription("Keep fewer copies").performClick()
+        rule.onNodeWithText("Removes 1 older copy, including other vaults'. Can't be undone.").assertExists()
+        rule.onNode(hasText("Remove") and hasClickAction()).performClick()
+        assertEquals(listOf("keep:9:1"), calls)
     }
 
     @Test
@@ -277,5 +302,20 @@ class BackupsScreenTest {
     fun `with a backup open no copy offers Delete`() {
         show(BackupsUiState(three, isFile = false))
         rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions)).assertCountEquals(0)
+    }
+
+    @Test
+    fun `only accessibility tools can read the backups sheet`() {
+        val storage = FakeVaultStorage()
+        val backups = FakeBackupStore()
+        val sessions = SessionHolder()
+        val saves = SaveCoordinator(sessions, FakeVaultSaver(), FakeVaultOpener(), CoroutineScope(SupervisorJob() + Dispatchers.IO), storage, backups)
+        val opened = runBlocking { TestVaults.unlock(TestVaults.bytes(aesRounds = 1_000UL)) }
+        sessions.set(Unlocked(TestVaults.LOCATION, opened.session, opened.kdf, false))
+        val vm = BackupsViewModel(sessions, saves, FakeVaultOpener(), BackupSettings(FakeVaultStateStore(), backups, sessions) { false })
+        rule.setContent { KashPassTheme { BackupsRoute(vm) {} } }
+        rule.runOnIdle { vm.show() }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Vault backups").fetchSemanticsNodes().isNotEmpty() }
+        assertOpenedWindowProtected()
     }
 }

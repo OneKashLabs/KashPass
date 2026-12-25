@@ -15,6 +15,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.onekash.kashpass.ui.components.KASH_TAG
+import org.onekash.kashpass.testing.assertOpenedWindowProtected
 import org.onekash.kashpass.ui.theme.KashPassTheme
 import org.robolectric.RobolectricTestRunner
 
@@ -38,7 +39,7 @@ class AboutSheetTest {
         show()
         rule.onNodeWithTag(KASH_TAG).assertExists()
         rule.onNodeWithText("KashPass").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
-        rule.onNodeWithText("Android companion for your KeePass vaults. Secure access, no internet.").assertExists()
+        rule.onNodeWithText("Opens and edits your KeePass vaults. No internet access.").assertExists()
         rule.onNodeWithText("Version 1.2.3").assertExists()
     }
 
@@ -79,5 +80,12 @@ class AboutSheetTest {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         assertEquals(info.versionName.orEmpty(), AppVersion.read(context).name)
+    }
+
+    @Test
+    fun `only accessibility tools can read the About sheet`() {
+        show()
+        rule.waitForIdle()
+        assertOpenedWindowProtected()
     }
 }

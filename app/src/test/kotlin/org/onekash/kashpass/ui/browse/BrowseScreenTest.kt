@@ -771,14 +771,6 @@ class BrowseScreenTest {
     }
 
     @Test
-    fun `attachments are listed as not openable yet and cannot be opened`() {
-        show()
-        rule.onNodeWithText("Example Bank").performClick()
-        rule.onNodeWithText("recovery-codes.txt").assertExists().assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
-        rule.onNodeWithText("Can't be opened in KashPass").assertExists()
-    }
-
-    @Test
     fun `weak AES-KDF settings show the banner and Dismiss hides it`() {
         show(weak)
         rule.onNodeWithText("Weak security settings: AES-KDF with 6,000 iterations. KeePass 2 recommends at least 600,000. Change it in KeePass 2 under File, Database Settings, Security.").assertExists()

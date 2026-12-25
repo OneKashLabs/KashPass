@@ -49,6 +49,12 @@ class FuzzReplayTest {
     @Test
     fun `the cross-encode target passes on every fixture and XML corpus case`() = replay("crossEncode", FuzzSeeds.crossEncodes, FuzzTargets::crossEncode)
 
+    @Test
+    fun `the one-time code target passes on every seed`() = replay("otp", FuzzSeeds.otps, FuzzTargets::otp)
+
+    @Test
+    fun `the attachment target passes on every seed`() = replay("attachment", FuzzSeeds.attachments, FuzzTargets::attachment)
+
     /** Writes the seeds into Jazzer's corpus folder; runs with -Pkashpass.fuzzSeeds only. */
     @Test
     @EnabledIfSystemProperty(named = "kashpass.fuzzSeeds", matches = "true")
@@ -58,6 +64,7 @@ class FuzzReplayTest {
             "decode" to FuzzSeeds.files, "body" to FuzzSeeds.bodies, "innerHeader" to FuzzSeeds.innerHeaders,
             "dictionary" to FuzzSeeds.dictionaries, "xml" to FuzzSeeds.xml,
             "roundTrip" to FuzzSeeds.roundTrips, "crossEncode" to FuzzSeeds.crossEncodes,
+            "otp" to FuzzSeeds.otps, "attachment" to FuzzSeeds.attachments,
         )
         for ((method, seeds) in sets) {
             val dir = File(root, method).apply { mkdirs() }

@@ -1,12 +1,12 @@
 # Privacy Policy
 
-*Effective November 15, 2026*
+*Effective December 25, 2026*
 
 ## Overview
 
 This Privacy Policy describes how onekash labs ("we," "us," or "our") handles information in
-connection with the KashPass mobile application ("the App"). KashPass opens a KeePass vault file
-you choose, on your device. Nothing is sent to us.
+connection with the KashPass mobile application ("the App"). KashPass opens the KeePass vault
+files you choose, on your device. Nothing is sent to us.
 
 This policy applies to every version of KashPass, however you install it.
 
@@ -32,17 +32,23 @@ leaving the app for longer than the lock timeout drops the decrypted vault and i
 
 KashPass stores only the following, in its private storage on your device:
 
-- The locations and names of the vault file and key file you chose, and the security settings last
-  seen for the vault, so a weakened or replaced file can be refused.
-- Encrypted copies of your vault, kept when you open it and before and after each save, so a bad
+- For each of up to three vaults: the locations and names of the vault file and key file you chose,
+  whether the vault file is read-only, when you last opened it, whether you unlock it with a key
+  file, which notices you have seen or dismissed, and the security settings and the time of the
+  newest change last seen in it, so KashPass can notice a weakened or older file. The lock
+  screen shows the names of the vaults and of the current vault's key file and, for vaults with the
+  same name, when each was last opened.
+- Encrypted copies of each vault, kept when you open it and before and after each save, so a bad
   save can be undone or a damaged file read. They are the vault file's own encrypted bytes; you
   choose how many to keep.
 - If you turn on fingerprint or face unlock: your master password in hashed form, encrypted with a
-  key held by Android's Keystore that only your biometric can unlock. It is deleted when you turn
-  biometric unlock off. Adding a new fingerprint or face makes Android disable that key at once,
-  and KashPass deletes it the next time its lock screen appears.
-- App settings, such as how many backup copies to keep and the password generator options, and a
-  record that a save is in progress.
+  key held by Android's Keystore that only your biometric can unlock, separately for each vault. It
+  is deleted when you turn biometric unlock off or remove the vault, when Android locks the
+  fingerprint out after failed tries, and when it no longer opens a vault that has no key file. Adding a new fingerprint or
+  face makes Android disable every such key at once, and KashPass deletes each one the next time the
+  lock screen shows its vault.
+- App settings, such as how many backup copies to keep and the password generator options, a
+  record that a save is in progress, and the time at which to clear the clipboard.
 
 Decrypted entries, passwords, key-file contents and your master password are never written to
 disk or to logs.
@@ -69,6 +75,9 @@ None is used to collect, transmit or share personal data.
 
 - KashPass's screens cannot be captured in screenshots, screen recordings or the recent-apps
   preview.
+- On Android 14 and later, KashPass hides its screens from accessibility services not declared as
+  accessibility tools. Any accessibility service can read and change the text field you are typing
+  in, including the vault password.
 - Nothing KashPass stores is included in Android backup or device-to-device transfer.
 - The source code is public:
   [github.com/OneKashLabs/KashPass](https://github.com/OneKashLabs/KashPass).
@@ -78,10 +87,16 @@ None is used to collect, transmit or share personal data.
 Everything is stored on your device. To remove KashPass's data:
 
 - Turn off biometric unlock in Settings.
+- Remove a vault: swipe it in the list on the lock screen or in Settings. This deletes its backups, its
+  biometric unlock key and everything else KashPass stored about it, never the vault file. The list
+  shows once you have two vaults, and the current one can't be removed.
+- Version 1.2 and earlier kept one vault at a time. The backups of a vault you replaced there are
+  still on the phone, and that vault isn't in the list. To delete them, open the vault file again,
+  switch to another vault, then remove it. If the file is gone, clear the app's data.
 - Clear the app's data in Android's system settings.
 - Uninstall the App.
 
-Uninstalling KashPass does not delete your vault file. We hold no data.
+Uninstalling KashPass does not delete your vault files. We hold no data.
 
 ## Children's Privacy
 

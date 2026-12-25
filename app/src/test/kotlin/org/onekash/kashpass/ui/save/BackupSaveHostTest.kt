@@ -7,6 +7,7 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -28,6 +29,7 @@ import org.onekash.kashpass.session.SaveCoordinator
 import org.onekash.kashpass.session.SessionHolder
 import org.onekash.kashpass.session.Unlocked
 import org.onekash.kashpass.testing.TouchModeRule
+import org.onekash.kashpass.testing.assertOpenedWindowProtected
 import org.onekash.kashpass.ui.theme.KashPassTheme
 import org.onekash.kashpass.vault.backup.BackupInfo
 import org.onekash.kashpass.vault.backup.BackupKind
@@ -63,6 +65,7 @@ class BackupSaveHostTest {
     private val coordinator = SaveCoordinator(sessions, saver, FakeVaultOpener(), CoroutineScope(SupervisorJob() + Dispatchers.IO), storage, backups)
     private val messages = mutableListOf<String>()
     private val saved = mutableListOf<String>()
+    private val copies = CopyReports(sessions)
     private var opened = 0
     private var closed = 0
     private lateinit var start: () -> Unit
@@ -94,9 +97,11 @@ class BackupSaveHostTest {
 
     private fun show() = rule.setContent {
         CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+            LaunchedEffect(Unit) { copies.messages.collect { messages += it } }
             KashPassTheme {
                 start = rememberBackupSaver(
                     saves = coordinator,
+                    copies = copies,
                     fileName = { "Passwords.kdbx" },
                     backupTime = { sessions.current.value?.backup?.createdAt },
                     onSaved = { saved += it },
@@ -124,7 +129,7 @@ class BackupSaveHostTest {
         assertEquals(1, opened)
         val copy = storage.createDocument("Passwords (backup).kdbx")
         answer(copy)
-        rule.waitUntil(5_000) { saved.isNotEmpty() }
+        awaitMain { saved.isNotEmpty() }
         assertEquals(1, closed)
         assertEquals(listOf(copy), saved)
     }
@@ -181,7 +186,7 @@ class BackupSaveHostTest {
         rule.runOnIdle { start() }
         val copy = storage.createDocument("Passwords (backup).kdbx")
         answer(copy)
-        rule.waitUntil(5_000) { messages.isNotEmpty() }
+        awaitMain { messages.isNotEmpty() }
         assertEquals(listOf("This backup is corrupted."), messages)
         rule.onNodeWithText(dialog).assertExists()
     }
@@ -202,7 +207,7 @@ class BackupSaveHostTest {
         assertTrue(suggested.toString(), suggested.toString().startsWith("Passwords (copy "))
         val copy = storage.createDocument("Passwords (copy).kdbx")
         answer(copy)
-        rule.waitUntil(5_000) { saved.isNotEmpty() }
+        awaitMain { saved.isNotEmpty() }
         assertEquals(listOf("backupCopy" to copy), saver.calls)
         assertEquals(listOf(copy), saved)
     }
@@ -215,7 +220,7 @@ class BackupSaveHostTest {
         rule.runOnIdle { start() }
         val copy = storage.createDocument("Passwords (copy).kdbx")
         answer(copy)
-        rule.waitUntil(5_000) { messages.isNotEmpty() }
+        awaitMain { messages.isNotEmpty() }
         assertEquals(listOf("Not saved: the file changed since you opened it. Lock and unlock to see the new version."), messages)
         rule.onNodeWithText(dialog).assertExists()
         assertEquals(emptyList<Pair<String, String>>(), saver.calls)
@@ -241,9 +246,36 @@ class BackupSaveHostTest {
         rule.runOnIdle { start() }
         val copy = storage.createDocument("Passwords (backup).kdbx")
         answer(copy)
-        rule.waitUntil(5_000) { messages.isNotEmpty() }
+        awaitMain { messages.isNotEmpty() }
         assertEquals(listOf("Not saved: KashPass writes a copy only to a new, empty file."), messages)
         rule.onNodeWithText(dialog).assertDoesNotExist()
         assertEquals(emptyList<String>(), saved)
     }
+
+    @Test
+    fun `only accessibility tools can read the empty-file dialog`() {
+        val copy = storage.createDocument("Passwords (backup).kdbx")
+        rule.setContent { KashPassTheme { EmptyFileDialog(copy, coordinator) {} } }
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText(dialog).assertExists() }.isSuccess }
+        assertOpenedWindowProtected()
+    }
+
+    @Test
+    fun `after a lock while the picker is open, an existing vault picked in it is not offered for deletion`() {
+        openBackup()
+        show()
+        rule.runOnIdle { start() }
+        val existing = storage.createDocument("Work.kdbx")
+        storage.put(existing, TestVaults.bytes(aesRounds = 1_000UL))
+        rule.runOnIdle { sessions.lock() }
+        answer(existing)
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("The copy wasn't saved.").assertExists() }.isSuccess }
+        rule.onNodeWithText("Delete it").assertDoesNotExist()
+        rule.onNodeWithText("OK").performClick()
+        rule.onNodeWithText("The copy wasn't saved.").assertDoesNotExist()
+        assertTrue(storage.bytes(existing)!!.isNotEmpty())
+    }
+
+    // A copy resumes on the main thread, which the rule runs when it waits for idle.
+    private fun awaitMain(condition: () -> Boolean) = rule.waitUntil(5_000) { rule.waitForIdle(); condition() }
 }

@@ -12,14 +12,15 @@ sealed interface BackupChange {
 
     /**
      * Nothing changed: it would delete more copies than the user confirmed (a save added one since
-     * the screen counted). [copies] is the current count, for the screen to show the confirm again.
+     * the screen counted). [removes] is how many it would delete now.
      */
-    data class Recount(val copies: Int) : BackupChange
+    data class Recount(val removes: Int) : BackupChange
 }
 
 /**
- * Reads and changes the backup count for the open file, and deletes single copies ([delete]).
- * Lowering the count trims the open file's copies at once; raising it deletes nothing. A change
+ * Reads and changes the backup count, one number that applies to each vault, and deletes single
+ * copies ([delete]). Lowering the count trims every vault's copies at once; raising it deletes
+ * nothing. A change
  * deletes no more copies than the caller confirmed, counted again here. The count doesn't change
  * while a backup is open (a copy on screen is never deleted under it) or without a session;
  * [delete] runs without a session, on a location [deletable] returned. [pending] is true while a
@@ -38,17 +39,26 @@ class BackupSettings(
     /** Returns true while a save of the open file is unverified. */
     fun pinned(): Boolean = sessions.current.value?.let { pending(it.location) } == true
 
-    /** Saves [count] as the count, trimming when it is lower; deletes at most [confirmed]. */
+    /**
+     * Saves [count] as the count, trimming when it is lower; deletes at most [confirmed]. Returns
+     * null and changes nothing without an open file, or when the copies can't be counted.
+     */
     suspend fun setKeep(count: Int, confirmed: Int): BackupChange? {
         val location = deletable() ?: return null
         val next = BackupRetention.clamp(count)
         val lower = next < keep()
-        val copies = backups.list(location).size
-        if (lower && copies - next > confirmed) return BackupChange.Recount(copies)
+        if (lower) {
+            val others = backups.otherCounts(location) ?: return null
+            val removes = (others + backups.list(location).size).sumOf { (it - next).coerceAtLeast(0) }
+            if (removes > confirmed) return BackupChange.Recount(removes)
+        }
         state.saveBackupKeep(next)
-        if (lower) backups.keepNewest(location, next)
+        if (lower) backups.keepNewest(next)
         return BackupChange.Done(next, backups.list(location).size)
     }
+
+    /** Returns [BackupStore.otherCounts] of [location]. */
+    suspend fun otherCounts(location: String): List<Int>? = backups.otherCounts(location)
 
     /**
      * Returns the open file's location for a delete to capture when it is staged; null for an

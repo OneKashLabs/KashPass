@@ -1,1 +1,1 @@
-KeePass vaults on your phone with no internet access and checked saves
+View and edit your KeePass vaults on your phone. No internet access.

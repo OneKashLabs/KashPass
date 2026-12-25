@@ -14,12 +14,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.flowWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.onekash.kashpass.platform.full
 import org.onekash.kashpass.ui.backups.BackupsRoute
 import org.onekash.kashpass.ui.backups.BackupsViewModel
 import org.onekash.kashpass.ui.browse.BrowseRoute
@@ -28,12 +32,16 @@ import androidx.compose.runtime.key
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import org.onekash.kashpass.ui.components.ProtectWindow
+import org.onekash.kashpass.ui.components.protectAccessibilityData
+import org.onekash.kashpass.ui.save.CopyReports
 import org.onekash.kashpass.ui.save.SaveProblemHost
 import org.onekash.kashpass.ui.edit.EditorNotice
 import org.onekash.kashpass.ui.edit.SaveNotice
 import org.onekash.kashpass.ui.format.UiMessage
 import org.onekash.kashpass.ui.edit.EditorRoute
 import org.onekash.kashpass.ui.edit.EditorViewModel
+import org.onekash.kashpass.ui.components.VaultSheetViewModel
 import org.onekash.kashpass.ui.lock.LockRoute
 import org.onekash.kashpass.ui.settings.SettingsRoute
 import org.onekash.kashpass.ui.settings.SettingsViewModel
@@ -80,18 +88,11 @@ internal fun offersWritableGrant(intent: Intent): Boolean {
 }
 
 /**
- * Returns the name shown for the open file: a session-only file's own name, else the remembered
+ * Returns the name shown for the open file: a session-only file's own name, else the current
  * vault's.
  */
 internal fun shownFileName(unlocked: Unlocked?, files: VaultFiles): String =
     unlocked?.sessionName ?: files.current()?.displayName.orEmpty()
-
-/**
- * Returns the remembered vault's name when Save as new file would put a copy in its place: the
- * open file is session-only and another vault is remembered. Null otherwise.
- */
-internal fun savedCopyReplaces(unlocked: Unlocked?, files: VaultFiles): String? =
-    files.current()?.displayName?.takeIf { unlocked?.sessionOnly == true }
 
 class MainActivity : ComponentActivity() {
 
@@ -123,6 +124,9 @@ class MainActivity : ComponentActivity() {
         // No autofill service fills or offers to save anything typed here. The text fields also
         // set noAutofill(), since Compose reports fields by data type whatever this says.
         window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        // Android 14 and later hide this window from accessibility services that are not
+        // accessibility tools. MainActivityTest pins it.
+        window.decorView.protectAccessibilityData()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         launchIntentHandled = savedInstanceState?.getBoolean(KEY_LAUNCH_INTENT_HANDLED) == true
@@ -166,6 +170,8 @@ class MainActivity : ComponentActivity() {
     private fun showContent() {
         val graph = graph
         setContent {
+            // A lock removes the Compose view; the new one gets its own mark.
+            ProtectWindow()
             KashPassTheme {
                 val unlocked by graph.sessions.current.collectAsStateWithLifecycle()
                 val covering by graph.locker.covering.collectAsStateWithLifecycle()
@@ -177,9 +183,20 @@ class MainActivity : ComponentActivity() {
                 // Remembered: a new flow on each recomposition would restart collection and drop
                 // messages.
                 val rootMessages = remember { MutableSharedFlow<UiMessage>(extraBufferCapacity = 4) }
+                // One for each host, so each asks about its own file.
+                val problemCopies = viewModel(key = "problemCopies") { CopyReports(graph.sessions) }
+                val newFileCopies = viewModel(key = "newFileCopies") { CopyReports(graph.sessions) }
                 val messages = remember(editor) {
                     merge(
                         rootMessages,
+                        // Only while started, as below.
+                        merge(problemCopies.messages, newFileCopies.messages).flowWithLifecycle(lifecycle).map { UiMessage(it) },
+                        // Only while started: a stopped screen would use it up unseen.
+                        graph.copyKept.filter { it }.flowWithLifecycle(lifecycle).mapNotNull {
+                            graph.copyKept.value = false
+                            // The user can have removed a vault since.
+                            if (graph.files.full) UiMessage(getString(R.string.copy_saved_list_full)) else null
+                        },
                         editor.messages.map { notice ->
                             when (notice) {
                                 EditorNotice.UPDATED -> UiMessage(getString(R.string.notice_updated))
@@ -203,6 +220,7 @@ class MainActivity : ComponentActivity() {
                 // Hosted whether locked or not, so a picker result after process death arrives.
                 SaveProblemHost(
                     saves = graph.saves,
+                    copies = problemCopies,
                     fileName = shownFileName(unlocked, graph.files),
                     onEditsDropped = editor::close,
                     onMessage = { rootMessages.tryEmit(UiMessage(it)) },
@@ -212,20 +230,32 @@ class MainActivity : ComponentActivity() {
                 )
                 val fileName = { shownFileName(graph.sessions.current.value, graph.files) }
                 val backups = viewModel { BackupsViewModel(graph.sessions, graph.saves, graph.opener, graph.backupSettings) }
-                // A verified copy becomes the vault: the app locks and the lock screen checks it.
+                // A verified copy becomes the current vault: the app locks and the lock screen
+                // checks it. With the list full, a copy that isn't listed is not opened, and the
+                // file on screen stays open.
                 val saveAsNewFile = rememberBackupSaver(
                     saves = graph.saves,
+                    copies = newFileCopies,
                     fileName = fileName,
                     // Null for a file read-only for its grant; its copy is named with today's date.
                     backupTime = { graph.sessions.current.value?.backup?.createdAt },
                     onSaved = { location ->
-                        graph.locker.lock()
-                        lock.useFile(location.toUri())
+                        val listed = graph.files.vaults.value
+                        if (listed.full && listed.none { it.location == location }) {
+                            graph.copyKept.value = true
+                        } else {
+                            // Set before the lock, so the lock screen shows the copy, not the
+                            // vault it replaces. LockFlowTest pins it.
+                            lock.useFile(location.toUri())
+                            graph.locker.lock()
+                        }
                     },
                     onMessage = { rootMessages.tryEmit(UiMessage(it)) },
                     onPickerOpened = graph.locker::onPickerOpened,
                     onPickerClosed = graph.locker::onPickerClosed,
                 )
+                val listFull = graph.files.vaults.collectAsStateWithLifecycle().value.full
+                val vaultSheet = viewModel { VaultSheetViewModel(graph.files, graph.saves.busy) }
                 val settings = viewModel {
                     SettingsViewModel(graph.sessions, graph.biometricUnlock, fileName = fileName)
                 }
@@ -245,6 +275,7 @@ class MainActivity : ComponentActivity() {
                         graph.files, graph.opener, graph.sessions, lostChange = lostChange,
                         biometric = graph.biometricUnlock, availability = graph.biometrics,
                         keyFiles = graph.keyFiles,
+                        vaultSheet = vaultSheet,
                         onPickerOpened = graph.locker::onPickerOpened,
                         onPickerClosed = graph.locker::onPickerClosed,
                     )
@@ -268,7 +299,7 @@ class MainActivity : ComponentActivity() {
                             availability = graph.biometrics,
                             fileName = fileName,
                             onSaveAsNewFile = saveAsNewFile,
-                            saveAsNewReplaces = { savedCopyReplaces(graph.sessions.current.value, graph.files) },
+                            saveAsNewStays = listFull,
                             codeSetUp = editor.codeSetUp,
                             listPosition = listPosition,
                         )
@@ -293,6 +324,14 @@ class MainActivity : ComponentActivity() {
                                         lock.requestPick(graph.sessions.current.value?.takeIf { it.sessionOnly }?.location?.toUri())
                                         graph.locker.lock()
                                     },
+                                    vaultSheet = vaultSheet,
+                                    onSwitchVault = { location ->
+                                        // The vault changes once the open one is locked, after a
+                                        // running save.
+                                        settings.close()
+                                        lock.requestSwitch(location)
+                                        graph.locker.lock()
+                                    },
                                 )
                                 BackupsRoute(backups) { target ->
                                     // Locks; the lock screen then shows that copy's password field.
@@ -312,7 +351,7 @@ class MainActivity : ComponentActivity() {
     // onStart runs before the returning activity draws, so an expired session never shows.
     override fun onStart() {
         super.onStart()
-        enterForeground()
+        graph.locker.lockIfDue()
         if (!contentShown) showContent()
     }
 
@@ -331,8 +370,9 @@ class MainActivity : ComponentActivity() {
 
     // In split screen and desktop windows the activity stays resumed while another window has
     // focus, so onStop doesn't run. Losing the top resumed position starts the same away period;
-    // KashPass's own picker sets its allowance before it launches. A configuration change regains
-    // focus in the new activity, whose onStart ends the away period.
+    // KashPass's own picker sets its allowance before it launches. An activity recreated by a
+    // configuration change gets true only when it has that position, so a start alone doesn't end
+    // the away period.
     // (developer.android.com/develop/adaptive-apps/guides/support-multi-window-mode)
     override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)

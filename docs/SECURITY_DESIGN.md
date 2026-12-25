@@ -15,7 +15,7 @@ On open and before each save, it also refuses:
 - any value of 2^31 or more
 
 Settings KeePass 2 calls weak open with a warning. KashPass remembers the settings last seen for
-each file and refuses a file whose settings now need less work, comparing AES-KDF and Argon2 in
+each listed vault and refuses a file whose settings now need less work, comparing AES-KDF and Argon2 in
 units of KeePass 2's default work (`KdfPolicyTest`, `KdfEngineTest`, `BaselineCompatibilityTest`).
 
 ## Why the KDBX and crypto code is KashPass's own
@@ -102,10 +102,13 @@ save, export, editing and merge tests, and `-Pkashpass.matrix` runs the older re
 - The test toolkit has its own container code and reads KashPass's saves in the default test run
   (`GeneratedVaultRoundTripTest`, `KdbxToolkitTest`). It derives Argon2 keys with KashPass's
   `KdfEngine`.
-- Jazzer fuzzes the decoder, and each input that once failed is replayed as a test
-  (`DecoderFuzzTest`, `FuzzReplayTest`).
+- Jazzer fuzzes the decoder, the encoder, one-time code links and keys, and text attachments. Its
+  starting inputs, and each input that once failed, are replayed as tests (`DecoderFuzzTest`,
+  `FuzzReplayTest`).
 - Property tests generate random vaults and random edit sequences, save the result and read it
-  back (`RoundTripProperties`, `EditSequenceProperties`).
+  back (`RoundTripProperties`, `EditSequenceProperties`). Others generate one-time code keys and
+  links, attachments, file names and QR codes (`OtpProperties`, `AttachmentTextProperties`,
+  `TextBlocksProperties`, `FileNameProperties`, `QrCodeReaderProperties`).
 - `ArchitectureRulesTest` fails on `android.util.Log`, `println`, `java.net` or
   `openOutputStream(` in the app's code, and on a package that uses one it isn't allowed to.
 - `SecretLeakageTest` unlocks a vault, searches, reveals and copies a password, generates and
@@ -117,6 +120,6 @@ save, export, editing and merge tests, and `-Pkashpass.matrix` runs the older re
 - Release APKs are reproducible. [Verify your download](../README.md#verify-your-download) shows
   how to check one.
 - GitHub Actions on this repository runs the tests, then builds and signs each release APK.
-- Runtime libraries: AndroidX (core, lifecycle, activity, Compose, Material 3) and
-  kotlinx.coroutines. Gradle checks every dependency against the SHA-256 in
-  `gradle/verification-metadata.xml`. No tool scans them for known vulnerabilities.
+- Runtime libraries: AndroidX (core, lifecycle, activity, Compose, Material 3, CameraX),
+  kotlinx.coroutines, and ZXing, which reads QR codes. Gradle checks every dependency against the
+  SHA-256 in `gradle/verification-metadata.xml`. No tool scans them for known vulnerabilities.

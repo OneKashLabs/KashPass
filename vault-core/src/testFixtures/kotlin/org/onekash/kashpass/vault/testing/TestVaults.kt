@@ -270,6 +270,15 @@ object TestVaults {
             "\t<Root>\n\t\t<Group>\n\t\t\t<UUID>AAAAAAAAAAAAAAAAAAAAAQ==</UUID>\n\t\t\t<Name>Root</Name>\n$entries\t\t</Group>\n" +
             "\t\t<DeletedObjects />\n\t</Root>\n</KeePassFile>"
 
+    /** Returns the bytes of a vault with one entry, "Files", holding [attachments] in order. */
+    fun attachmentVault(vararg attachments: Pair<String, ByteArray>): ByteArray = rawXmlVault(
+        keePassXml(
+            "<Entry><UUID>AAAAAAAAAAAAAAAAAAAAAg==</UUID><String><Key>Title</Key><Value>Files</Value></String>" +
+                attachments.indices.joinToString("") { "<Binary><Key>${attachments[it].first}</Key><Value Ref=\"$it\" /></Binary>" } + "</Entry>",
+        ),
+        attachments.map { it.second },
+    )
+
     /**
      * Returns a KDBX 4 vault whose inner stream is Salsa20 with a 32-byte key: a KDBX 4 save uses
      * ChaCha20, and a reader accepts Salsa20 too. Its entries' passwords are protected values.

@@ -4,10 +4,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.os.Parcel
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityEvent
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasStateDescription
@@ -37,6 +40,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -48,9 +52,17 @@ import org.onekash.kashpass.platform.FakeDocumentsProvider
 import androidx.compose.ui.test.performScrollTo
 import org.onekash.kashpass.session.Unlocked
 import org.onekash.kashpass.vault.index.VaultView
+import org.onekash.kashpass.testing.AccessibilityEvents
+import org.onekash.kashpass.testing.askInSheet
+import org.onekash.kashpass.testing.removeInSheet
+import org.onekash.kashpass.ui.components.VAULT_SHEET_TAG
 import org.onekash.kashpass.testing.TouchModeRule
+import org.onekash.kashpass.testing.assertProtected
+import org.onekash.kashpass.testing.assertSensitive
+import org.onekash.kashpass.testing.settleEvents
 import org.onekash.kashpass.vault.open.VaultSession
 import org.onekash.kashpass.vault.testing.TestVaults
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -239,14 +251,28 @@ class LockFlowTest {
     }
 
     @Test
-    fun `a focus loss before a rotation does not lock early`() {
+    fun `a focus regained after a rotation keeps the vault open`() {
         unlock()
         focus(false)
         rule.activityRule.scenario.recreate()
+        focus(true)
         idleFor(120)
         rule.waitForIdle()
         assertNotNull(graph.sessions.current.value)
         rule.onNodeWithText("Example Mail").assertExists()
+    }
+
+    @Test
+    fun `a rotation while another window has focus keeps the 60 seconds running`() {
+        unlock()
+        focus(false)
+        idleFor(10)
+        // A scenario's recreate gives the new activity the focus, which Android gives it only when
+        // it had it, so the new one is started and resumed here.
+        val recreated = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        idleFor(51)
+        assertNull(graph.sessions.current.value)
+        recreated.pause().stop().destroy()
     }
 
     @Test
@@ -501,6 +527,39 @@ class LockFlowTest {
         rule.waitUntil(10_000) { runCatching { rule.onNodeWithText(text).assertExists() }.isSuccess }
 
     @Test
+    fun `every accessibility event from the lock screen to a revealed password is sensitive`() {
+        val events = AccessibilityEvents().apply { turnOn() }
+        val view = serveShared()
+        rule.runOnUiThread { rule.activity.onNewIntent(view) }
+        rule.waitUntil(10_000) { rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        field.performTextInput(TestVaults.PASSWORD)
+        rule.settleEvents()
+        assertTrue("typing the password sends an event", events.sent.any { it.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED })
+        rule.onNodeWithText("Unlock").performScrollTo().performClick()
+        rule.waitUntil(20_000) { graph.sessions.current.value != null }
+        // Compose reports a text change only for a field it has already seen.
+        rule.settleEvents()
+        field.performTextInput("Mail")
+        rule.settleEvents()
+        assertTrue("a screen reader gets the text", events.sent.any { "Mail" in it.text.toString() })
+        rule.onNodeWithText("Example Mail").performClick()
+        rule.onNodeWithContentDescription("Show Password").performClick()
+        rule.settleEvents()
+        assertSensitive(events.sent)
+    }
+
+    @Test
+    fun `content built again after a lock is protected`() {
+        unlock()
+        rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        rule.runOnUiThread { graph.sessions.lock() }
+        rule.waitForIdle()
+        rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        rule.waitForIdle()
+        assertProtected(rule.activity.window.decorView)
+    }
+
+    @Test
     fun `a file opened with KashPass unlocks read-only for the session and leaves nothing behind`() {
         val view = serveShared()
         rule.waitForIdle()
@@ -568,6 +627,318 @@ class LockFlowTest {
         rule.waitForIdle()
         rule.onNodeWithText(openedLine).assertDoesNotExist()
         rule.onNodeWithText("Open your KeePass vault").assertExists()
+    }
+
+    @Test
+    fun `with two vaults the sheet switches, the typed password goes and the other vault unlocks`() {
+        serveShared()
+        val first = FakeDocumentsProvider.URI.toString()
+        val second = "content://${FakeDocumentsProvider.AUTHORITY}/document/2"
+        rule.runOnUiThread {
+            graph.state.saveVault(second, "Work.kdbx")
+            graph.state.saveVault(first, "Personal.kdbx")
+        }
+        // A lock makes the lock screen look at the vaults.
+        unlock()
+        rule.runOnUiThread { graph.locker.lock() }
+        rule.waitUntil(10_000) { rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        field.performTextInput("typed for the first vault")
+        rule.onNodeWithText("Personal.kdbx").performClick()
+        rule.onNodeWithText("Work.kdbx").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Personal.kdbx").assertDoesNotExist()
+        rule.onNodeWithText("Work.kdbx").assertExists()
+        assertEquals("", field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text)
+        field.performTextInput(TestVaults.PASSWORD)
+        rule.onNodeWithText("Unlock").performScrollTo().performClick()
+        rule.waitUntil(20_000) { graph.sessions.current.value != null }
+        assertEquals(second, graph.sessions.current.value!!.location)
+        assertNotNull(graph.state.vaults().first().openedAt)
+    }
+
+    private fun doc(n: Int): Uri = Uri.parse("content://${FakeDocumentsProvider.AUTHORITY}/document/$n")
+
+    private fun serve(uri: Uri, bytes: ByteArray): java.io.File =
+        java.io.File.createTempFile("vault", ".kdbx").apply { writeBytes(bytes) }.also { FakeDocumentsProvider.files[uri] = it }
+
+    // Lists [count] vaults, "Vault 1" the current one, and unlocks it through the lock screen.
+    private fun unlockListed(count: Int): java.io.File {
+        serveShared()
+        val first = serve(doc(1), vault)
+        for (n in 2..count) serve(doc(n), shared)
+        // A lock makes the lock screen look at the vaults.
+        unlock()
+        rule.runOnUiThread {
+            for (n in count downTo 1) graph.state.saveVault(doc(n).toString(), "Vault $n")
+            graph.locker.lock()
+        }
+        unlockShown()
+        assertEquals(doc(1).toString(), graph.sessions.current.value!!.location)
+        return first
+    }
+
+    private fun unlockShown() {
+        rule.waitUntil(10_000) { rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        field.performTextInput(TestVaults.PASSWORD)
+        rule.onNodeWithText("Unlock").performScrollTo().performClick()
+        rule.waitUntil(20_000) { graph.sessions.current.value != null }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun `Switch vault in Settings saves staged deletes to the open vault, locks and shows the other one`() {
+        val first = unlockListed(2)
+        val second = FakeDocumentsProvider.files.getValue(doc(2)).readBytes()
+        val id = graph.sessions.current.value!!.session.index.rows(VaultView.All, "").first { it.title == "Example Mail" }.id
+        rule.runOnUiThread { assertTrue(graph.saves.stageDelete(id, 60.seconds)) }
+        rule.onNodeWithContentDescription("Settings").performClick()
+        rule.onNodeWithText("Switch vault").performScrollTo().performClick()
+        rule.onNodeWithText("Vault 2").performClick()
+        rule.waitUntil(20_000) { graph.sessions.current.value == null && !graph.locker.covering.value }
+        rule.waitUntil(10_000) { rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Vault 2").assertExists()
+        rule.onNodeWithText("Vault 1").assertDoesNotExist()
+        assertEquals(doc(2).toString(), graph.files.current()!!.location)
+        assertFalse("the delete is saved to the vault that was open", first.readBytes().contentEquals(vault))
+        assertTrue(second.contentEquals(FakeDocumentsProvider.files.getValue(doc(2)).readBytes()))
+    }
+
+    @Test
+    fun `a lock with the remove question open in Settings removes nothing and shows no sheet`() {
+        unlockListed(2)
+        rule.onNodeWithContentDescription("Settings").performClick()
+        rule.onNodeWithText("Switch vault").performScrollTo().performClick()
+        rule.askInSheet("Vault 2")
+        rule.onNodeWithText("Remove Vault 2 and all its backups from KashPass?").assertExists()
+        rule.runOnUiThread { graph.locker.lock() }
+        assertLockScreen()
+        rule.onNodeWithTag(VAULT_SHEET_TAG).assertDoesNotExist()
+        rule.onNodeWithText("Remove Vault 2 and all its backups from KashPass?").assertDoesNotExist()
+        assertEquals(2, graph.files.vaults.value.size)
+    }
+
+    @Test
+    fun `removing another vault in Settings keeps the open one open`() {
+        unlockListed(2)
+        val session = graph.sessions.current.value!!.session
+        rule.onNodeWithContentDescription("Settings").performClick()
+        rule.onNodeWithText("Switch vault").performScrollTo().performClick()
+        rule.removeInSheet("Vault 2")
+        rule.waitUntil(10_000) { graph.files.vaults.value.size == 1 }
+        rule.waitForIdle()
+        assertTrue(session.isOpen)
+        rule.onNodeWithText("Open another vault").assertExists()
+        assertTrue("the vault file stays", FakeDocumentsProvider.files.getValue(doc(2)).readBytes().contentEquals(shared))
+    }
+
+    // Opens "Shared.kdbx" from another app beside [count] listed vaults, then saves it as a new
+    // file.
+    private fun saveSharedAsNewFile(count: Int, listed: () -> Unit = {}): Uri {
+        val view = serveShared()
+        serve(FakeDocumentsProvider.URI, shared)
+        val copy = doc(9)
+        serve(copy, ByteArray(0))
+        rule.runOnUiThread { for (n in count + 1 downTo 2) graph.state.saveVault(doc(n).toString(), "Vault $n") }
+        listed()
+        rule.runOnUiThread { rule.activity.onNewIntent(view) }
+        waitForText(openedLine)
+        unlockShown()
+        rule.onNodeWithText("Save as new file").performClick()
+        rule.waitForIdle()
+        val picker = shadowOf(rule.activity).nextStartedActivityForResult
+        rule.runOnUiThread { shadowOf(rule.activity).receiveResult(picker.intent, android.app.Activity.RESULT_OK, Intent().setData(copy)) }
+        return copy
+    }
+
+    @Test
+    fun `with three vaults Save as new file keeps the open file and the list, and says why`() {
+        val copy = saveSharedAsNewFile(3)
+        waitForText("Saved. To open it here, remove a vault first.")
+        assertNotNull(graph.sessions.current.value)
+        assertEquals(listOf(2, 3, 4).map { doc(it).toString() }, graph.files.vaults.value.map { it.location })
+        assertTrue(FakeDocumentsProvider.files.getValue(copy).readBytes().contentEquals(shared))
+    }
+
+    @Test
+    fun `with three vaults a lock during Save as new file leaves the message for the next unlock`() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val copy = saveSharedAsNewFile(3) {
+            serve(doc(2), shared)
+            FakeDocumentsProvider.writeGate = gate
+        }
+        rule.waitUntil(10_000) { graph.saves.busy.value }
+        rule.runOnUiThread { graph.locker.lock() }
+        gate.countDown()
+        rule.waitUntil(20_000) { graph.sessions.current.value == null && !graph.locker.covering.value }
+        rule.waitUntil(10_000) { FakeDocumentsProvider.files.getValue(copy).length() > 0 }
+        unlockShown()
+        waitForText("Saved. To open it here, remove a vault first.")
+    }
+
+    // Starts Save as new file beside three vaults and stops the app while the copy is written.
+    private fun stopDuringCopy(): Uri {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val copy = saveSharedAsNewFile(3) {
+            serve(doc(2), shared)
+            FakeDocumentsProvider.writeGate = gate
+        }
+        rule.waitUntil(10_000) { graph.saves.busy.value }
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        rule.runOnUiThread { graph.locker.lock() }
+        gate.countDown()
+        rule.waitUntil(20_000) { graph.sessions.current.value == null && !graph.locker.covering.value && !graph.saves.busy.value }
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        return copy
+    }
+
+    @Test
+    fun `with three vaults a copy that ends with the app stopped is reported once, also after a recreation`() {
+        val copy = stopDuringCopy()
+        assertTrue(FakeDocumentsProvider.files.getValue(copy).length() > 0)
+        rule.activityRule.scenario.recreate()
+        unlockShown()
+        waitForText("Saved. To open it here, remove a vault first.")
+        rule.runOnUiThread { graph.locker.lock() }
+        unlockShown()
+        rule.onNodeWithText("Saved. To open it here, remove a vault first.").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a copy reported after a vault was removed doesn't say to remove one`() {
+        stopDuringCopy()
+        kotlinx.coroutines.runBlocking { graph.files.remove(doc(4).toString()) }
+        unlockShown()
+        rule.waitForIdle()
+        rule.onNodeWithText("Saved. To open it here, remove a vault first.").assertDoesNotExist()
+    }
+
+    @Test
+    fun `with three vaults a copy saved into a listed vault's emptied file opens it`() {
+        val copy = saveSharedAsNewFile(2) {
+            rule.runOnUiThread { for (n in listOf(9, 2)) graph.state.saveVault(doc(n).toString(), "Vault $n") }
+        }
+        rule.waitUntil(20_000) { graph.files.vaults.value.firstOrNull()?.location == copy.toString() }
+        assertNull(graph.sessions.current.value)
+        assertEquals(listOf(9, 2, 3).map { doc(it).toString() }, graph.files.vaults.value.map { it.location })
+    }
+
+    @Test
+    fun `a backup that can't be closed locks and drops the last save's vault`() {
+        unlockListed(2)
+        val id = graph.sessions.current.value!!.session.index.rows(org.onekash.kashpass.vault.index.VaultView.All, "").first { it.title == "Example Mail" }.id
+        fun onMain(block: suspend () -> Unit) {
+            var job: kotlinx.coroutines.Job? = null
+            rule.runOnUiThread { job = graph.appScope.launch { block() } }
+            rule.waitUntil(20_000) { rule.waitForIdle(); job!!.isCompleted }
+        }
+        rule.runOnUiThread { assertTrue(graph.saves.stageDelete(id, 60.seconds)) }
+        onMain { graph.saves.commitPending() }
+        assertTrue(graph.saves.holdsResult)
+        val backup = kotlinx.coroutines.runBlocking { graph.backups.list(doc(1).toString()) }.first()
+        onMain { graph.saves.openBackup(backup) }
+        FakeDocumentsProvider.files.getValue(doc(1)).writeBytes(ByteArray(10))
+        onMain { graph.saves.closeBackup() }
+        assertNull(graph.sessions.current.value)
+        assertFalse("the saved vault is dropped", graph.saves.holdsResult)
+    }
+
+    @Test
+    fun `with two vaults Save as new file makes the copy current and keeps the others listed`() {
+        val copy = saveSharedAsNewFile(2)
+        rule.waitUntil(20_000) { graph.files.vaults.value.firstOrNull()?.location == copy.toString() }
+        assertNull(graph.sessions.current.value)
+        assertEquals(listOf(9, 2, 3).map { doc(it).toString() }, graph.files.vaults.value.map { it.location })
+    }
+
+    private fun assertLockScreenShowsTheCopy(count: Int) {
+        val copy = saveSharedAsNewFile(count)
+        rule.waitUntil(20_000) { graph.files.vaults.value.firstOrNull()?.location == copy.toString() }
+        val name = graph.files.current()!!.displayName
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText(name)).fetchSemanticsNodes().isNotEmpty() }
+        unlockShown()
+        assertEquals(copy.toString(), graph.sessions.current.value!!.location)
+    }
+
+    @Test
+    fun `with one vault the lock screen shows the copy after Save as new file`() = assertLockScreenShowsTheCopy(1)
+
+    @Test
+    fun `with two vaults the lock screen shows the copy after Save as new file`() = assertLockScreenShowsTheCopy(2)
+
+    @Test
+    fun `a copy that fails after a rotation offers to delete its file`() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val copy = saveSharedAsNewFile(1) { FakeDocumentsProvider.writeGate = gate }
+        rule.waitUntil(10_000) { rule.waitForIdle(); FakeDocumentsProvider.modes.any { 'w' in it } }
+        rule.activityRule.scenario.recreate()
+        // The provider can't open the document any more.
+        FakeDocumentsProvider.files.remove(copy)
+        FakeDocumentsProvider.file = null
+        gate.countDown()
+        waitForText("The copy wasn't saved. Delete the file it left?")
+    }
+
+    @Test
+    fun `Switch vault during Save as new file shows the vault tapped and lists the copy`() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val copy = saveSharedAsNewFile(2) {
+            serve(doc(3), shared)
+            FakeDocumentsProvider.writeGate = gate
+        }
+        rule.waitUntil(10_000) { graph.saves.busy.value }
+        rule.onNodeWithContentDescription("Settings").performClick()
+        rule.onNodeWithText("Switch vault").performScrollTo().performClick()
+        rule.onNodeWithText("Vault 3").performClick()
+        gate.countDown()
+        rule.waitUntil(20_000) { graph.sessions.current.value == null && !graph.locker.covering.value }
+        rule.waitUntil(20_000) { graph.files.vaults.value.any { it.location == copy.toString() } }
+        rule.waitUntil(10_000) { rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(doc(3).toString(), graph.files.current()!!.location)
+        rule.onNodeWithText("Vault 3").assertExists()
+    }
+
+    @Test
+    fun `with no file picker on the phone the lock screen says so`() {
+        unlockListed(1)
+        rule.runOnUiThread { graph.locker.lock() }
+        rule.waitUntil(10_000) { rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        shadowOf(rule.activity.application).checkActivities(true)
+        rule.onNodeWithText("Open another vault").performScrollTo().performClick()
+        waitForText("No app on this device can choose a file.")
+        rule.onNode(hasSetTextAction()).assertExists()
+    }
+
+    private fun typeWithoutUnlocking() {
+        serveShared()
+        serve(doc(2), shared)
+        unlock()
+        rule.runOnUiThread {
+            graph.state.saveVault(doc(2).toString(), "Vault 2")
+            graph.locker.lock()
+        }
+        rule.waitUntil(10_000) { rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        field.performTextInput("typed-secret")
+        assertEquals(12, typedLength())
+    }
+
+    private fun typedLength() = field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text.length
+
+    @Test
+    fun `screen off clears a password typed on the lock screen`() {
+        typeWithoutUnlocking()
+        rule.runOnUiThread { graph.locker.onScreenOff() }
+        rule.waitForIdle()
+        assertEquals(0, typedLength())
+    }
+
+    @Test
+    fun `61 seconds away clears a password typed on the lock screen`() {
+        typeWithoutUnlocking()
+        rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        idleFor(61)
+        rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        rule.waitForIdle()
+        assertEquals(0, typedLength())
     }
 
     private fun ByteArray.containsSlice(needle: ByteArray): Boolean =

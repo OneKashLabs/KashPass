@@ -1,5 +1,6 @@
 package org.onekash.kashpass.session
 
+import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
 import org.onekash.kashpass.vault.doc.FileAccess
 import org.onekash.kashpass.vault.doc.UnlockOrigin
@@ -84,7 +85,7 @@ sealed interface BiometricResult {
 }
 
 /**
- * Runs biometric unlock for the remembered vault: seals the open session's passphrase hash
+ * Runs biometric unlock for each listed vault: seals the open session's passphrase hash
  * ([org.onekash.kashpass.vault.open.VaultSession.unlockKey]) in [keys] behind a strong biometric
  * check, and opens the file with it through every check a password open runs. Each reason to stop
  * ([TurnOffReason]) deletes the stored key and lets the offer card show again. One prompt
@@ -95,8 +96,24 @@ class BiometricUnlock(
     private val opener: VaultOpening,
     private val state: VaultStateStore,
     private val sessions: SessionHolder,
+    private val elapsed: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val busy = AtomicBoolean(false)
+
+    @Volatile
+    private var lockoutEnds = 0L
+
+    /**
+     * True for [LOCKOUT_MILLIS] after a prompt for any vault ended in a fingerprint lockout; no
+     * prompt opens by itself then. Android answers every prompt with the lockout while it lasts,
+     * and that answer deletes the vault's stored key, so a prompt for the next vault would turn
+     * its biometric unlock off too.
+     */
+    val lockedOut: Boolean get() = elapsed() < lockoutEnds
+
+    // Shows the prompt by [confirm] and records a lockout.
+    private suspend fun ask(confirm: suspend (CryptoHandle) -> Confirmation, handle: CryptoHandle): Confirmation =
+        confirm(handle).also { if (it == Confirmation.LockedOut) lockoutEnds = elapsed() + LOCKOUT_MILLIS }
 
     fun status(location: String): BiometricStatus {
         val availability = keys.availability()
@@ -115,8 +132,8 @@ class BiometricUnlock(
     }
 
     /**
-     * Returns true when the offer card shows for [unlocked]: the remembered file itself (not a
-     * backup, not a session-only file) with a password to seal ([canSeal]) on a ready phone, not
+     * Returns true when the offer card shows for [unlocked]: a listed vault's file itself (not
+     * a backup, not a session-only file) with a password to seal ([canSeal]) on a ready phone, not
      * yet offered.
      */
     fun offerVisible(unlocked: Unlocked): Boolean =
@@ -130,9 +147,9 @@ class BiometricUnlock(
     fun markOfferShown(location: String) = state.saveBiometricOfferShown(location)
 
     /**
-     * Seals [unlocked]'s key after [confirm] passes. A lock while the prompt shows ends it as
-     * [Confirmation.Interrupted] and stores nothing. A session-only file stores nothing and shows
-     * no prompt.
+     * Seals [unlocked]'s key after [confirm] passes. A lock before the prompt shows, or while it
+     * does, ends it as [Confirmation.Interrupted] and stores nothing. A session-only file
+     * stores nothing and shows no prompt.
      */
     suspend fun enable(unlocked: Unlocked, confirm: suspend (CryptoHandle) -> Confirmation): EnableResult = exclusive(EnableResult.Busy) {
         if (unlocked.sessionOnly) return@exclusive EnableResult.NotEnabled(Confirmation.Cancelled)
@@ -146,7 +163,9 @@ class BiometricUnlock(
         }
         // The store zero-fills the key on every path.
         val result = keys.seal(unlocked.location, key) { handle ->
-            val c = confirm(handle)
+            // Making the key takes time; a lock then has put the lock screen up.
+            if (sessions.lockCount != locks) return@seal Confirmation.Interrupted
+            val c = ask(confirm, handle)
             if (sessions.lockCount != locks) Confirmation.Interrupted else c
         }
         // A seal replaces the stored key whatever its outcome, so the mark is set again here.
@@ -190,7 +209,7 @@ class BiometricUnlock(
 
     /**
      * Opens [location] with its stored key after [confirm] passes, with [access] as the
-     * remembered vault's grant allows (read and write by default). [keyFile] reads the vault's
+     * vault's grant allows (read and write by default). [keyFile] reads the vault's
      * key file before the prompt (none by default), on every call; a key file that can't be read
      * ends here as [BiometricResult.KeyFileUnreadable].
      * A key sealed with a key file and no key file given ends here as
@@ -216,7 +235,7 @@ class BiometricUnlock(
     }
 
     private suspend fun unlockWith(location: String, confirm: suspend (CryptoHandle) -> Confirmation, keyFile: ByteArray?, access: FileAccess): BiometricResult =
-        when (val unsealed = keys.unseal(location, confirm)) {
+        when (val unsealed = keys.unseal(location) { ask(confirm, it) }) {
             UnsealResult.Missing -> BiometricResult.NotStored
             UnsealResult.Failed -> BiometricResult.Failed
             // The check passed but the stored data failed verification; a retry fails the same way.
@@ -258,5 +277,10 @@ class BiometricUnlock(
         } finally {
             busy.set(false)
         }
+    }
+
+    companion object {
+        /** How long Android's temporary fingerprint lockout lasts. */
+        const val LOCKOUT_MILLIS = 30_000L
     }
 }

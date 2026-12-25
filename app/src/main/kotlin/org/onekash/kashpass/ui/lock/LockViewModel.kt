@@ -19,10 +19,12 @@ import org.onekash.kashpass.platform.KeyFileChoice
 import org.onekash.kashpass.platform.KeyFiles
 import org.onekash.kashpass.platform.RememberedVault
 import org.onekash.kashpass.platform.VaultFiles
+import org.onekash.kashpass.platform.full
 import org.onekash.kashpass.session.BiometricResult
 import org.onekash.kashpass.session.BiometricStatus
 import org.onekash.kashpass.session.BiometricUnlock
 import org.onekash.kashpass.session.SessionHolder
+import org.onekash.kashpass.session.TurnOffReason
 import org.onekash.kashpass.session.Unlocked
 import org.onekash.kashpass.vault.backup.BackupInfo
 import org.onekash.kashpass.vault.doc.FileAccess
@@ -37,7 +39,7 @@ import org.onekash.kashpass.vault.storage.CryptoHandle
 import org.onekash.kashpass.vault.storage.KeyFileRead
 
 /**
- * Drives the lock screen: checks the remembered file when the screen appears (so unsafe or
+ * Drives the lock screen: checks the current vault when the screen appears (so unsafe or
  * unreadable files are reported before a password is typed), applies file picks, and unlocks with
  * the password or, when it is on, with [biometric].
  *
@@ -50,11 +52,13 @@ import org.onekash.kashpass.vault.storage.KeyFileRead
  * The vault's key file ([keyFiles]) is read again for each unlock, password, backup and
  * biometric alike, while its chip shows ([LockUiState.keyFileName]).
  *
- * A file another app hands over ([onIncoming]) never replaces the remembered vault without the
- * user's tap. A file KashPass can't keep a read and write grant for opens read-only for this
- * session: no biometric prompt, no biometric state check, a key file kept in memory only, and an
- * unlock that stores nothing ([FileAccess.SESSION_ONLY]). The next lock drops it and the screen
- * returns to the remembered vault.
+ * [switchTo] shows another listed vault; the lock screen and Settings offer the list.
+ *
+ * A file another app hands over ([onIncoming]) never becomes the vault without the user's tap. A
+ * file KashPass can't keep a read and write grant for opens read-only for this session: no
+ * biometric prompt, no biometric state check, a key file kept in memory only, and an unlock that
+ * stores nothing ([FileAccess.SESSION_ONLY]). The next lock drops it and the screen returns to the
+ * current vault.
  */
 class LockViewModel(
     private val files: VaultFiles,
@@ -66,6 +70,7 @@ class LockViewModel(
 
     // False once the user dismissed the prompt during this appearance.
     private var autoPrompt = true
+
     // True once the activity stopped without a rotation; the next start is a new appearance.
     private var stopped = false
     // The last prompt and pick requests the screen served, so a rotation doesn't repeat them.
@@ -75,6 +80,17 @@ class LockViewModel(
 
     // A file to make the vault after the vault locks ([useFile]).
     private var pendingFile: Uri? = null
+
+    // A listed vault to switch to after the vault locks ([requestSwitch]).
+    private var pendingSwitch: String? = null
+
+    // True when the last lock applied a [requestSwitch]; a copy that ends after it then joins the
+    // list and leaves the chosen vault on screen.
+    private var switchedOnLock = false
+
+    // True while the vault sheet is open, and whether it held a prompt back ([onSheetShown]).
+    private var sheetShown = false
+    private var promptHeld = false
 
     // A copy to open with its own password after the vault locks ([requestBackup]).
     private var pendingBackup: PendingBackup? = null
@@ -121,14 +137,29 @@ class LockViewModel(
     // older number drops its result, so the last pick or removal wins.
     private var sessionKeyFileChanges = 0
 
-    // A file another app handed over with a read and write grant, shown with Open this file.
-    private var offered: Uri? = null
+    // A file another app handed over, shown with Open this file.
+    private var offered: Offer? = null
+
+    // [holdsGrant] is true while the grant [VaultFiles.takeOffered] took is kept for the file.
+    private class Offer(val uri: Uri, val listed: Boolean, val holdsGrant: Boolean)
 
     // Where the next picker opens when no session target is shown ([requestPick]).
     private var pickFrom: Uri? = null
 
     private val state = MutableStateFlow(LockUiState())
     val uiState: StateFlow<LockUiState> = state.asStateFlow()
+
+    // What a check found out once and hasn't shown yet, by vault: a cut-off save, whose marker the
+    // check cleared, and why biometric unlock is off, whose key it deleted. A check that is
+    // overtaken by a switch leaves them for the vault's next one.
+    private val unseenCutOffs = mutableSetOf<String>()
+    private val unseenTurnOffs = mutableMapOf<String, TurnOffReason>()
+
+    // Bumped by [nextGeneration]; work started under an older number drops its result.
+    private var checkGeneration = 0
+
+    // The file whose grant the latest hand-over or pick needs, or null ([releaseUnlessWanted]).
+    private var wantedFile: Uri? = null
 
     init {
         refresh()
@@ -137,6 +168,7 @@ class LockViewModel(
         viewModelScope.launch {
             sessions.lockCounts.collect { count -> if (count > attemptLocks) cancelUnlock() }
         }
+        viewModelScope.launch { files.vaults.collect(::onVaultsChanged) }
         // The view model outlives the lock screen (activity scope), so each return to it after a
         // lock checks the file again, as the first appearance does.
         viewModelScope.launch {
@@ -145,14 +177,17 @@ class LockViewModel(
                 val file = pendingFile
                 val backup = pendingBackup
                 val incoming = pendingIncoming
+                val chosen = pendingSwitch
+                chosen?.let(files::switchTo)
+                switchedOnLock = chosen != null
+                pendingSwitch = null
                 pendingFile = null
                 pendingBackup = null
                 pendingIncoming = null
-                // A session-only file is dropped on lock; the screen returns to the remembered
-                // vault.
+                // A session-only file is dropped on lock; the screen returns to the current vault.
                 dropIncoming()
                 when {
-                    file != null -> onPicked(file)
+                    file != null -> choose(file, thenShow = chosen)
                     backup != null -> refresh { asBackupTarget(backup.backup, null, backup.slow) }
                     incoming != null -> handleIncoming(incoming)
                     else -> refresh()
@@ -161,8 +196,30 @@ class LockViewModel(
         }
     }
 
-    // Bumped by every refresh and pick; a check started under an older number drops its result.
-    private var checkGeneration = 0
+    // Removing a vault makes room for the offered file, takes back the offer of the vault itself
+    // and drops what was still to be said about it.
+    private fun onVaultsChanged(vaults: List<RememberedVault>) {
+        val listed = vaults.map { it.location }
+        unseenCutOffs.retainAll(listed)
+        unseenTurnOffs.keys.retainAll(listed)
+        if (offered?.let { it.listed && it.uri.toString() !in listed } == true) cancelIncoming()
+        state.update { if (it.offeredBlocked) it.copy(offeredBlocked = vaults.full) else it }
+    }
+
+    // Starts a check, a pick or a hand-over ([wanted] is its file). A pick still waiting for its
+    // provider is dropped, so it can't replace the vault the user is unlocking or has open.
+    private fun nextGeneration(wanted: Uri? = null): Int {
+        files.cancelPick()
+        wantedFile = wanted
+        return ++checkGeneration
+    }
+
+    // Releases a grant taken for [uri], unless a later pick or hand-over of the same file, or one
+    // waiting for the lock, needs it.
+    private suspend fun releaseUnlessWanted(uri: Uri) {
+        val waiting = pendingIncoming?.takeIf { it.writableGrant }?.uri
+        if (uri != wantedFile && uri != waiting) files.releaseOffered(uri)
+    }
 
     // Forgets the session target, its key file and an offered file.
     private fun dropIncoming(keep: Uri? = null) {
@@ -171,11 +228,11 @@ class LockViewModel(
     }
 
     // Forgets an offered file and releases the grant taken for it, unless [keep] is that file
-    // (picked as the vault, which takes the grant again).
+    // (picked as the vault or handed over again, which needs the grant).
     private fun dropOffered(keep: Uri? = null) {
-        val uri = offered ?: return
+        val offer = offered ?: return
         offered = null
-        if (uri != keep) viewModelScope.launch { files.releaseOffered(uri) }
+        if (offer.holdsGrant && offer.uri != keep) viewModelScope.launch { files.releaseOffered(offer.uri) }
     }
 
     // Shows an Open with that arrived while an unlock ran, once the attempt didn't open the
@@ -188,11 +245,12 @@ class LockViewModel(
     }
 
     /**
-     * Re-reads and checks the session target, else the remembered file, then applies [after] to
-     * the result. An offered file goes back to the remembered vault and its grant is released.
+     * Re-reads and checks the session target, else the current vault, then applies [after] to
+     * the result. An offered file goes back to the current vault and its grant is released.
      */
     fun refresh(after: LockUiState.() -> LockUiState = { this }) {
-        val generation = ++checkGeneration
+        val generation = nextGeneration()
+        promptHeld = false
         dropOffered()
         val target = sessionTarget
         if (target != null) {
@@ -212,10 +270,13 @@ class LockViewModel(
         state.value = freshState(vault.displayName, checking = true)
         viewModelScope.launch {
             val result = opener.check(vault.location)
-            val turnedOff = biometric?.reconcile(vault.location)
+            if (result is OpenResult.Ready && result.lostCutOffSave) unseenCutOffs += vault.location
+            biometric?.reconcile(vault.location)?.let { unseenTurnOffs[vault.location] = it }
             val biometricOn = result is OpenResult.Ready && result.slow == null && biometric?.status(vault.location) == BiometricStatus.On
             if (generation != checkGeneration) return@launch
-            state.update { it.copy(checking = false, biometricOn = biometricOn, turnedOff = turnedOff ?: it.turnedOff).withResult(result).after() }
+            val turnedOff = unseenTurnOffs.remove(vault.location)
+            val shown = if (result is OpenResult.Ready && unseenCutOffs.remove(vault.location)) result.copy(lostCutOffSave = true) else result
+            state.update { it.copy(checking = false, biometricOn = biometricOn, turnedOff = turnedOff ?: it.turnedOff).withResult(shown).after() }
             requestPromptIfDue()
         }
     }
@@ -231,16 +292,21 @@ class LockViewModel(
             vault?.let { location -> keyFiles?.current(location) }?.displayName
         }
         LockUiState(
-            vaultName = name, checking = checking, promptRequest = it.promptRequest, pickRequest = it.pickRequest,
+            vaultName = name, vaultLocation = target?.location ?: vault, checking = checking, promptRequest = it.promptRequest, pickRequest = it.pickRequest,
             keyFileName = keyFileName, openedFromApp = target != null,
-            openedInPlaceOf = files.current()?.displayName?.takeIf { target != null },
             keyFileUnlockedBefore = vault?.let { location -> keyFiles?.keyFileUnlock(location) } == true,
         )
     }
 
-    // Records whether an unlock of the remembered vault at [location] used a key file. Callers
+    // The spinner under the name on screen while a picked or handed-over file is looked at.
+    private fun checkingShown() = state.value.let { freshState(it.vaultName, checking = true).copy(vaultLocation = it.vaultLocation, fileWaiting = true) }
+
+    // Records when the vault at [location] was unlocked and whether that used a key file. Callers
     // skip backups and session-only files, so those record nothing.
-    private fun recordKeyFileUse(location: String, origin: UnlockOrigin) {
+    private fun recordUnlock(location: String, origin: UnlockOrigin) {
+        unseenCutOffs -= location
+        unseenTurnOffs -= location
+        files.recordOpened(location)
         keyFiles?.saveKeyFileUnlock(location, origin in KEY_FILE_ORIGINS)
     }
 
@@ -250,11 +316,15 @@ class LockViewModel(
      * covers a save) it stays pending until the next lock, so nothing changes under the open
      * vault; while an unlock runs it stays pending until that attempt ends and shows when the
      * attempt doesn't open the vault.
-     * The remembered vault itself shows the lock screen. A file whose read and write grant can be
-     * kept ([VaultFiles.takeOffered]) is shown with Open this file and Cancel
-     * ([LockUiState.offered]), whether or not a vault is remembered; it never becomes the vault
-     * without that tap. Any other file opens read-only for this session
-     * ([LockUiState.openedFromApp]). Every path that drops an offered file releases its grant.
+     * The current vault itself shows the lock screen. Another listed vault, and a file whose read
+     * and write grant can be kept ([VaultFiles.takeOffered]), is shown with Open this file and
+     * Cancel ([LockUiState.offered]), whether or not a vault is remembered; it never becomes the
+     * vault without that tap. A listed one is recognised before any grant is asked for, so it
+     * never opens for this session only, which would skip its downgrade check. While the list is
+     * full an unlisted file is shown with Open this file off ([LockUiState.offeredBlocked]); it
+     * keeps its grant, which can't be taken again once released. Any other file opens read-only
+     * for this session ([LockUiState.openedFromApp]). Dropping an offered file releases its
+     * grant, unless the same file is picked or handed over again.
      */
     fun onIncoming(uri: Uri, writableGrant: Boolean) {
         val incoming = Incoming(uri, writableGrant)
@@ -266,25 +336,30 @@ class LockViewModel(
     }
 
     private fun handleIncoming(incoming: Incoming) {
-        dropIncoming()
+        // The same file handed over again keeps its grant: a release would run after the new take.
+        dropIncoming(keep = incoming.uri.takeIf { incoming.writableGrant })
         val location = incoming.uri.toString()
         if (files.current()?.location == location) {
             refresh()
             return
         }
-        val generation = ++checkGeneration
-        state.value = freshState(state.value.vaultName, checking = true)
+        val generation = nextGeneration(incoming.uri.takeIf { incoming.writableGrant })
+        val listed = files.vaults.value.firstOrNull { it.location == location }
+        if (listed != null) {
+            showOffer(Offer(incoming.uri, listed = true, holdsGrant = false), listed.displayName)
+            return
+        }
+        state.value = checkingShown()
         viewModelScope.launch {
             val writable = incoming.writableGrant && files.takeOffered(incoming.uri)
             val name = files.displayName(incoming.uri)
             if (generation != checkGeneration) {
-                // Overtaken by a refresh, a pick or another file: the grant isn't offered.
-                if (writable) files.releaseOffered(incoming.uri)
+                // Overtaken by a refresh, a pick or another hand-over: the grant isn't offered.
+                if (writable) releaseUnlessWanted(incoming.uri)
                 return@launch
             }
             if (writable) {
-                offered = incoming.uri
-                state.value = freshState(name, checking = false).copy(offered = true, offeredInPlaceOf = files.current()?.displayName)
+                showOffer(Offer(incoming.uri, listed = false, holdsGrant = true), name)
             } else {
                 sessionTarget = SessionTarget(location, name, ++handovers)
                 refresh()
@@ -292,15 +367,73 @@ class LockViewModel(
         }
     }
 
-    /** Makes the offered file the vault, as a pick does (Open this file). */
-    fun openOffered() {
-        val uri = offered ?: return
-        offered = null
-        onPicked(uri)
+    private fun showOffer(offer: Offer, name: String) {
+        offered = offer
+        state.value = freshState(name, checking = false).copy(
+            vaultLocation = offer.uri.toString(), offered = true, offeredListed = offer.listed,
+            offeredBlocked = !offer.listed && files.full,
+        )
     }
 
     /**
-     * Goes back to the remembered vault from an offered file (releasing the grant taken for it) or
+     * Opens the offered file (Open this file): switches to a listed vault, which keeps its KDF
+     * baseline, and makes any other file the vault, as a pick does. Does nothing for an
+     * unlisted file while the list is full, or while the listed vault is being removed.
+     */
+    fun openOffered() {
+        val offer = offered ?: return
+        if (state.value.offeredBlocked) return
+        val location = offer.uri.toString()
+        if (files.vaults.value.any { it.location == location }) {
+            // Never picked: a pick would reset the listed vault's KDF baseline.
+            show(location)
+            return
+        }
+        offered = null
+        onPicked(offer.uri)
+    }
+
+    /**
+     * Shows the listed vault at [location] instead of the file on screen, as a new appearance: its
+     * check runs and its prompt is requested, except during a fingerprint lockout. A pick or a
+     * hand-over that waits for its provider is dropped. Ignored while an unlock runs or a vault is
+     * unlocked, and when it is the vault on screen.
+     */
+    fun switchTo(location: String) {
+        if (state.value.unlocking || sessions.current.value != null) return
+        if (location == files.current()?.location && sessionTarget == null && offered == null && !state.value.fileWaiting) return
+        show(location)
+    }
+
+    // Changes nothing when [location] can't be switched to.
+    private fun show(location: String) {
+        if (!files.switchTo(location)) return
+        dropIncoming()
+        autoPrompt = true
+        refresh()
+    }
+
+    /**
+     * Switches to the listed vault at [location] once the open vault locks. Call it right before
+     * locking (Settings' Switch vault).
+     */
+    fun requestSwitch(location: String) {
+        if (sessions.current.value == null) switchTo(location) else pendingSwitch = location
+    }
+
+    /**
+     * Holds the biometric prompt back while the vault sheet is [shown]. One held back is requested
+     * when the sheet closes, unless the user switched.
+     */
+    fun onSheetShown(shown: Boolean) {
+        sheetShown = shown
+        if (shown || !promptHeld) return
+        promptHeld = false
+        requestPromptIfDue()
+    }
+
+    /**
+     * Goes back to the current vault from an offered file (releasing the grant taken for it) or
      * from a session-only file (Cancel).
      */
     fun cancelIncoming() {
@@ -324,7 +457,7 @@ class LockViewModel(
     }
 
     /**
-     * Makes the lock screen open the file picker once it shows (Choose another file), in the
+     * Makes the lock screen open the file picker once it shows (Open another vault), in the
      * folder of [from] when set.
      */
     fun requestPick(from: Uri? = null) {
@@ -346,6 +479,12 @@ class LockViewModel(
         pickPending = true
     }
 
+    /** Says that the phone has no app to choose a file with. */
+    fun onNoPicker() {
+        pickPending = false
+        state.update { it.copy(message = LockMessage.NoPicker) }
+    }
+
     /** Call right before launching the key-file picker; no prompt shows until its result. */
     fun startKeyFilePick() {
         pickPending = true
@@ -354,12 +493,15 @@ class LockViewModel(
     /**
      * Applies the key-file picker's result; null means the user cancelled. Ignored while
      * unlocking. A KeePass vault or a refused grant leaves the key file as it was and says why.
+     * [openedFromApp] is true for a pick started for a session-only file; the result is dropped
+     * when the file on screen is not of the kind the pick was for.
      */
-    fun onKeyFilePicked(uri: Uri?) {
+    fun onKeyFilePicked(uri: Uri?, openedFromApp: Boolean = false) {
         pickPending = false
         val access = keyFiles ?: return
         if (uri == null || state.value.unlocking || sessions.current.value != null) return
         val target = sessionTarget
+        if (openedFromApp != (target != null)) return
         if (target != null) {
             useSessionKeyFile(target, uri)
             return
@@ -367,7 +509,8 @@ class LockViewModel(
         val vault = files.current() ?: return
         viewModelScope.launch {
             val choice = access.choose(vault.location, uri)
-            if (files.current()?.location != vault.location) return@launch
+            // Another file is on screen; the vault's check shows its key file when it is back.
+            if (files.current()?.location != vault.location || sessionTarget != null || offered != null) return@launch
             state.update {
                 when (choice) {
                     // A key file biometric unlock needed brings the fingerprint button back.
@@ -379,6 +522,7 @@ class LockViewModel(
                     )
                     KeyFileChoice.Failed -> it.copy(message = LockMessage.ChooseFailed)
                     KeyFileChoice.KeePassVault -> it.copy(message = LockMessage.NotKeyFile)
+                    KeyFileChoice.Superseded -> it
                 }
             }
         }
@@ -415,12 +559,17 @@ class LockViewModel(
         val vault = files.current() ?: return
         // The chip goes at once, and an unlock reads the key file only while it shows.
         state.update { it.copy(keyFileName = null, message = it.message.takeUnless(::clearedByKeyFile)) }
-        viewModelScope.launch { access.remove(vault.location) }
+        viewModelScope.launch {
+            access.remove(vault.location)
+            // A switch away and back before the removal ended showed the chip again.
+            if (files.current()?.location != vault.location || sessionTarget != null || offered != null) return@launch
+            state.update { it.copy(keyFileName = access.current(vault.location)?.displayName) }
+        }
     }
 
     // Messages about the password or the key file, which a change of key file answers.
     private fun clearedByKeyFile(message: LockMessage?) =
-        message == LockMessage.WrongPassword || message == LockMessage.ChooseFailed || message?.isKeyFileProblem == true
+        message == LockMessage.WrongPassword || message == LockMessage.ChooseFailed || message == LockMessage.NoPicker || message?.isKeyFileProblem == true
 
     // Reads the key file for one unlock while its chip shows; None otherwise. [sessionKey] is a
     // session-only file's key file.
@@ -430,7 +579,7 @@ class LockViewModel(
         else -> keyFiles?.read(location) ?: KeyFileRead.None
     }
 
-    // The access a password or biometric unlock of the remembered vault requests.
+    // The access a password or biometric unlock of the current vault requests.
     private fun accessOf(vault: RememberedVault) = if (vault.readOnly) FileAccess.PROVIDER_READ_ONLY else FileAccess.READ_WRITE
 
     /** Shows the password field instead of the biometric for this appearance. */
@@ -442,8 +591,13 @@ class LockViewModel(
     private fun requestPromptIfDue() {
         val s = state.value
         if (!autoPrompt || pickPending || !s.biometricOn || s.passwordChosen || s.unlocking || s.backupTarget != null) return
+        if (biometric?.lockedOut == true) return
         if (sessionTarget != null || offered != null) return
         if (sessions.current.value != null) return
+        if (sheetShown) {
+            promptHeld = true
+            return
+        }
         state.update { it.copy(promptRequest = it.promptRequest + 1) }
     }
 
@@ -452,7 +606,7 @@ class LockViewModel(
         val request = state.value.promptRequest
         if (request <= promptServed) return
         promptServed = request
-        unlockWithBiometric(confirm)
+        promptAndUnlock(tapped = false, confirm)
     }
 
     /**
@@ -461,8 +615,12 @@ class LockViewModel(
      * attempt overtaken by a change of file, or by a lock before the cancel arrives, is discarded,
      * as for a password. An Open with that arrived meanwhile shows after an attempt that didn't
      * open the vault, as for a password. The key derivation's percent shows as for a password.
+     * For the user's tap: it says so when Android ends the prompt, which can happen before
+     * anything shows, or when another prompt is pending. [servePromptRequest] stays silent.
      */
-    fun unlockWithBiometric(confirm: suspend (CryptoHandle) -> Confirmation) {
+    fun unlockWithBiometric(confirm: suspend (CryptoHandle) -> Confirmation) = promptAndUnlock(tapped = true, confirm)
+
+    private fun promptAndUnlock(tapped: Boolean, confirm: suspend (CryptoHandle) -> Confirmation) {
         val unlock = biometric ?: return
         val vault = files.current() ?: return
         if (state.value.unlocking || sessions.current.value != null || !state.value.biometricOn) return
@@ -476,7 +634,7 @@ class LockViewModel(
         // always finds the attempt started and its cleanup runs.
         unlockJob = viewModelScope.launch(progressOfNewAttempt(), start = CoroutineStart.UNDISPATCHED) {
             try {
-                finishBiometric(vault, locksBefore, unlock.unlock(vault.location, { readKeyFile(vault.location, keyFileShown) }, accessOf(vault), confirm))
+                finishBiometric(vault, locksBefore, unlock.unlock(vault.location, { readKeyFile(vault.location, keyFileShown) }, accessOf(vault), confirm), tapped)
             } finally {
                 state.update { it.unlockEnded() }
                 showPendingIncoming()
@@ -520,7 +678,7 @@ class LockViewModel(
 
     // Applies a biometric attempt's [result]; one overtaken by a lock or a change of file is
     // discarded.
-    private fun finishBiometric(vault: RememberedVault, locksBefore: Long, result: BiometricResult) {
+    private fun finishBiometric(vault: RememberedVault, locksBefore: Long, result: BiometricResult, tapped: Boolean) {
         state.update { it.unlockEnded() }
         when (result) {
             is BiometricResult.Opened -> {
@@ -529,7 +687,7 @@ class LockViewModel(
                     opened.session.release()
                     return
                 }
-                recordKeyFileUse(vault.location, opened.session.opened.origin)
+                recordUnlock(vault.location, opened.session.opened.origin)
                 sessions.set(
                     Unlocked(
                         vault.location, opened.session, opened.kdf, opened.showWeakWarning,
@@ -539,10 +697,12 @@ class LockViewModel(
             }
             BiometricResult.Cancelled -> autoPrompt = false
             BiometricResult.UsePassword -> usePassword()
-            BiometricResult.Interrupted, BiometricResult.Busy -> Unit
+            BiometricResult.Interrupted, BiometricResult.Busy -> if (tapped) state.update { it.copy(biometricFailed = true) }
             BiometricResult.Failed -> state.update { it.copy(biometricFailed = true) }
             BiometricResult.NotStored -> state.update { it.copy(biometricOn = false) }
-            is BiometricResult.TurnedOff -> state.update { it.copy(biometricOn = false, turnedOff = result.reason, showPasswordField = true) }
+            is BiometricResult.TurnedOff -> {
+                state.update { it.copy(biometricOn = false, turnedOff = result.reason, showPasswordField = true) }
+            }
             // A slow, unreadable or damaged file reads as it does for a password.
             is BiometricResult.NotOpened -> state.update { it.copy(passwordChosen = true).withResult(result.result) }
             is BiometricResult.KeyFileUnreadable -> state.update { it.copy(passwordChosen = true).withKeyFileProblem(result.read) }
@@ -555,15 +715,19 @@ class LockViewModel(
     }
 
     /**
-     * Makes [uri] the remembered vault, as a pick does: at once while locked, otherwise after the
-     * vault locks. Save as new file uses it after the copy is verified.
+     * Makes [uri] the current vault, as a pick does: at once while locked, otherwise after the
+     * vault locks. Save as new file uses it after the copy is verified. When the user chose
+     * another vault for this lock ([requestSwitch]), [uri] is listed and that vault shows.
      */
     fun useFile(uri: Uri) {
-        if (sessions.current.value == null) onPicked(uri) else pendingFile = uri
+        if (sessions.current.value != null) pendingFile = uri else choose(uri, thenShow = if (switchedOnLock) files.current()?.location else null)
     }
 
     /** Applies the picker's result; null means the user cancelled. Ignored while unlocking. */
-    fun onPicked(uri: Uri?) {
+    fun onPicked(uri: Uri?) = choose(uri, thenShow = null)
+
+    // Lists [uri] and shows it, or the listed vault [thenShow].
+    private fun choose(uri: Uri?, thenShow: String?) {
         pickPending = false
         pickFrom = null
         if (uri == null || state.value.unlocking || sessions.current.value != null) return
@@ -571,14 +735,23 @@ class LockViewModel(
         // The spinner shows while [VaultFiles.choose] takes the grant; the old file's password
         // field and fingerprint button are hidden, no prompt is requested, and a running check
         // of it drops its result.
-        checkGeneration++
-        state.value = freshState(state.value.vaultName, checking = true)
+        val generation = nextGeneration(uri)
+        state.value = checkingShown()
         viewModelScope.launch {
-            when (files.choose(uri)) {
-                ChooseResult.Chosen -> refresh()
-                // A refused grant leaves the old file remembered: check it again and say why.
+            val result = files.choose(uri)
+            // Overtaken: what came later has its own screen.
+            if (generation == checkGeneration) when (result) {
+                ChooseResult.Chosen -> {
+                    thenShow?.let(files::switchTo)
+                    refresh()
+                }
+                // A refused pick leaves the old file current: check it again and say why.
                 ChooseResult.Failed -> refresh { copy(message = LockMessage.ChooseFailed) }
+                ChooseResult.Full -> refresh { copy(message = LockMessage.ListFull) }
+                ChooseResult.Superseded -> Unit
             }
+            // Open this file took a grant before the pick.
+            if (result != ChooseResult.Chosen) releaseUnlessWanted(uri)
         }
     }
 
@@ -613,7 +786,7 @@ class LockViewModel(
     fun cancelBackup() = refresh()
 
     /**
-     * Unlocks the session target, else the remembered vault, with [password], and the key file
+     * Unlocks the session target, else the current vault, with [password], and the key file
      * while its chip shows; the password is zero-filled on every path. Ignored while an attempt
      * runs; [cancelUnlock] stops it, and a lock (screen off) calls it. An attempt overtaken by a
      * change of file, or by a lock before the cancel arrives, is discarded. A key file that can't
@@ -623,7 +796,7 @@ class LockViewModel(
      */
     fun unlock(password: CharArray) {
         val target = sessionTarget
-        // The session target, else the remembered vault; null before the first pick.
+        // The session target, else the current vault; null before the first pick.
         val opening = if (target != null) target.location to FileAccess.SESSION_ONLY else files.current()?.let { it.location to accessOf(it) }
         // A set session means the lock screen only covers a save that is ending.
         if (opening == null || state.value.unlocking || !state.value.showPasswordField || sessions.current.value != null) {
@@ -672,7 +845,7 @@ class LockViewModel(
                     return@launch
                 }
                 if (result is OpenResult.Unlocked) {
-                    if (target == null && backup == null) recordKeyFileUse(location, result.session.opened.origin)
+                    if (target == null && backup == null) recordUnlock(location, result.session.opened.origin)
                     sessions.set(
                         Unlocked(
                             location, result.session, result.kdf, result.showWeakWarning, result.backup,
