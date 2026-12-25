@@ -119,8 +119,8 @@ test vectors for each primitive.
 - Opens the file from Android's file picker or a file manager's Open with.
 - Keeps up to three vaults, one unlocked at a time. Tap Open another vault on the lock screen to add
   one. With two or more, switch by tapping the file name there, or Switch vault in Settings.
-- Removes a vault from the list with a swipe, after asking. This deletes its backups on the phone,
-  never the vault file. To remove the current vault, switch to another first.
+- Swipe a vault to remove it from the list. KashPass asks first, then deletes its backups on the
+  phone, not the vault file. To remove the current vault, switch to another first.
 - Unlocks with a fingerprint or face once you turn it on (Class 3 biometrics only).
 - Locks when the screen turns off, one minute after you leave, or when you tap Lock.
 
@@ -130,12 +130,12 @@ test vectors for each primitive.
 - Searches titles, user names, group names, URLs, notes, tags and custom fields. Passwords and
   protected fields aren't searched.
 - Reveals and copies any field.
-- Lists an entry's previous passwords, each hidden until you tap its eye.
+- Lists an entry's previous passwords, each hidden until you tap the eye icon.
 - Opens text attachments up to 1 MB, such as recovery codes, keys and certificates, and copies those
   up to 100,000 characters. Text means UTF-8, or UTF-16 with a byte order mark.
 - Marks each copy as sensitive and clears it after 30 seconds. If Android has stopped KashPass by
-  then, it is cleared when KashPass next runs. If KashPass is in the background, the clear removes
-  whatever the clipboard holds, including text from another app.
+  then, it is cleared when KashPass next runs. In the background, KashPass clears whatever is on
+  the clipboard, including text you copied in another app.
 
 **Edit**
 
@@ -147,8 +147,8 @@ test vectors for each primitive.
 **One-time codes (TOTP)**
 
 - Shows codes from KeePass 2's TimeOtp fields or an `otpauth://` link in the `otp` field, with
-  the next code under it. Codes stay hidden until you tap the eye; you can copy one while it is
-  hidden.
+  the next code under it. Codes are hidden until you tap the eye icon. You can copy a hidden
+  code.
 - Sets up a code from a QR code (camera or image) or a typed key, in the fields KeePass 2 reads.
 - With the password and the code's key in one vault, one unlock gives both factors. To keep them
   apart, store the keys in a second vault or an authenticator app.
@@ -160,10 +160,10 @@ test vectors for each primitive.
   have replaced it.
 - Never writes decrypted entries, passwords or key files to disk or logs.
 - Blocks screenshots, screen recording and other apps' overlays.
-- On Android 14 and later, hides its screens from accessibility services not declared as
-  accessibility tools. Any accessibility service can read and change the text field you are typing
-  in, including the vault password.
-- Autofill is off in KashPass, and the keyboard is asked not to learn password fields.
+- On Android 14 and later, only apps declared as accessibility tools can read KashPass's screens.
+  Any app with accessibility access can still read and change the text field you're typing in,
+  including the vault password.
+- Turns autofill off in its own fields and asks the keyboard not to learn passwords.
 
 ## What it doesn't do
 
@@ -193,7 +193,7 @@ test vectors for each primitive.
 Each release on [GitHub Releases](https://github.com/OneKashLabs/KashPass/releases) lists the
 APK's SHA-256. [AppVerifier](https://github.com/soupslurpr/AppVerifier) or
 `apksigner verify --print-certs` shows the signing certificate, which must match the one above.
-Google Play installs carry Google Play's certificate instead.
+The Google Play version has Google Play's certificate instead.
 
 Release APKs are reproducible: building the release commit gives the same APK, apart from its
 signature.

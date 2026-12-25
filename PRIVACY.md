@@ -56,8 +56,8 @@ disk or to logs.
 ## Clipboard
 
 When you copy a value, KashPass marks it as sensitive, so Android hides it from clipboard previews,
-and clears it 30 seconds later. If you leave KashPass before then, Android can run the clear late,
-and the clear removes whatever is on the clipboard, including text you copied in another app.
+and clears it 30 seconds later. If you leave KashPass before then, it may be cleared later. KashPass
+then clears whatever is on the clipboard, including text you copied in another app.
 
 ## Permissions
 
@@ -75,9 +75,9 @@ None is used to collect, transmit or share personal data.
 
 - KashPass's screens cannot be captured in screenshots, screen recordings or the recent-apps
   preview.
-- On Android 14 and later, KashPass hides its screens from accessibility services not declared as
-  accessibility tools. Any accessibility service can read and change the text field you are typing
-  in, including the vault password.
+- On Android 14 and later, only apps declared as accessibility tools can read KashPass's screens.
+  Any app with accessibility access can still read and change the text field you're typing in,
+  including the vault password.
 - Nothing KashPass stores is included in Android backup or device-to-device transfer.
 - The source code is public:
   [github.com/OneKashLabs/KashPass](https://github.com/OneKashLabs/KashPass).
